@@ -47,13 +47,10 @@ def validate_hex_bytes(value):
     # cv.sensitive can mask it: it only masks string values.
     if isinstance(value, str):
         value = value.replace(" ", "")
-        if len(value) != 8:
-            raise cv.Invalid("Mesh key must be exactly 4 bytes (8 hex characters)")
-
-        try:
-            int(value, 16)
-        except ValueError as err:
-            raise cv.Invalid(f"Invalid hex value: {err}")
+        if len(value) != 8 or any(
+            char not in "0123456789abcdefABCDEF" for char in value
+        ):
+            raise cv.Invalid("Mesh key must be exactly 8 hex digits (4 bytes)")
         return value.lower()
     raise cv.Invalid("Mesh key must be a string")
 

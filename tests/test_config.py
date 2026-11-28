@@ -78,6 +78,26 @@ class DiscoveryConfigTest(unittest.TestCase):
                 config["light"][0][field] = 1
                 self.validate(config, False)
 
+    def test_explicit_mesh_key_requires_eight_hex_digits(self):
+        for key in ("-0000001", "0x123456", "1234_567"):
+            with self.subTest(key=key):
+                config = copy.deepcopy(BASE)
+                config["fastcon"]["mesh_key"] = key
+                del config["fastcon"]["discovery"]
+                for entry in config["light"]:
+                    entry["light_id"] = entry.pop("slot")
+                self.validate(config, False, "8 hex digits")
+
+        config = copy.deepcopy(BASE)
+        del config["fastcon"]["discovery"]
+        for entry in config["light"]:
+            entry["light_id"] = entry.pop("slot")
+        config["fastcon"]["mesh_key"] = "31323334"
+        self.validate(config, True)
+
+        config["fastcon"]["mesh_key"] = "31 32 33 34"
+        self.validate(config, True)
+
     def test_explicit_key_does_not_enable_discovery(self):
         config = copy.deepcopy(BASE)
         config["fastcon"]["mesh_key"] = "12345678"
