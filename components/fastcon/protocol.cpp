@@ -79,6 +79,33 @@ namespace esphome
             return true;
         }
 
+        bool decode_heartbeat_state(const std::vector<uint8_t> &frame, const std::array<uint8_t, 4> &key,
+                                    uint8_t &light_id, uint8_t &state)
+        {
+            const size_t offset = frame.size() == 18 && frame[0] == 0xf0 && frame[1] == 0xff ? 2 : 0;
+            if (frame.size() != offset + 16)
+                return false;
+            std::array<uint8_t, 16> body{};
+            for (size_t i = 0; i < body.size(); i++)
+                body[i] = frame[offset + i] ^ (i < 4 ? DEFAULT_ENCRYPT_KEY[i] : key[(i - 4) & 3]);
+            const uint8_t type = (body[0] >> 4) & 7;
+            if ((type != 3 && type != 5) || (body[0] & 0x0f) != 0 ||
+                (body[4] != 0x22 && (body[4] & 0x0f) != 4) || body[5] == 0 ||
+                (body[2] != key[3] && body[2] != body[5]))
+                return false;
+            uint8_t checksum = 0;
+            for (size_t i = 0; i < body.size(); i++)
+                if (i != 3)
+                    checksum += body[i];
+            if (checksum != body[3])
+                return false;
+            light_id = body[5];
+            if (body[4] != 0x22)
+                return false;
+            state = body[6];
+            return true;
+        }
+
         bool decode_heartbeat(const std::vector<uint8_t> &frame, const std::array<uint8_t, 4> &key, uint8_t &light_id)
         {
             const size_t offset = frame.size() == 18 && frame[0] == 0xf0 && frame[1] == 0xff ? 2 : 0;
@@ -93,7 +120,7 @@ namespace esphome
             // Reference heartbeats use key[3] in byte 2; captured flood lights
             // instead repeat their number there. Neither is authentication.
             if ((type != 3 && type != 5) || (body[0] & 0x0f) != 0 ||
-                (body[4] & 0x0f) != 4 || body[5] == 0 ||
+                (body[4] != 0x22 && (body[4] & 0x0f) != 4) || body[5] == 0 ||
                 (body[2] != key[3] && body[2] != body[5]))
                 return false;
             uint8_t checksum = 0;

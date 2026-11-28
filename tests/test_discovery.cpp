@@ -14,6 +14,7 @@ public:
     using FastconController::mesh_key_;
     using FastconController::probe_id_;
     using FastconController::discovery_io_;
+    using FastconController::discovery_io_started_;
     using FastconController::DiscoveryIO;
     using FastconController::send_discovery_round_;
     using FastconController::finish_discovery_round_;
@@ -25,6 +26,7 @@ public:
     using FastconController::repair_seen_;
     using FastconController::repair_attempts_;
     using FastconController::discovery_stopped_;
+    using FastconController::tracker_;
 };
 
 static std::vector<uint8_t> heartbeat(const std::array<uint8_t, 4> &key, uint8_t id)
@@ -32,6 +34,19 @@ static std::vector<uint8_t> heartbeat(const std::array<uint8_t, 4> &key, uint8_t
     std::vector<uint8_t> frame{0x30, 1, key[3], 0, 0x34, id, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     uint8_t checksum = 0;
     for (auto byte : frame) checksum += byte;
+    frame[3] = checksum;
+    for (size_t i = 0; i < frame.size(); i++)
+        frame[i] ^= i < 4 ? DEFAULT_ENCRYPT_KEY[i] : key[(i - 4) & 3];
+    return frame;
+}
+
+static std::vector<uint8_t> state_heartbeat(const std::array<uint8_t, 4> &key, uint8_t id, uint8_t value,
+                                             bool safe_key_from_mesh = false)
+{
+    const uint8_t safe_key = safe_key_from_mesh ? key[3] : id;
+    std::vector<uint8_t> frame{0x50, 1, safe_key, 0, 0x22, id, value, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    uint8_t checksum = 0;
+    for (size_t i = 0; i < frame.size(); i++) if (i != 3) checksum += frame[i];
     frame[3] = checksum;
     for (size_t i = 0; i < frame.size(); i++)
         frame[i] ^= i < 4 ? DEFAULT_ENCRYPT_KEY[i] : key[(i - 4) & 3];
@@ -1019,6 +1034,115 @@ int main()
         wakes += type == 0;
     }
     assert(probes == 10000 && wakes == 2500);
+
+    // State-bearing heartbeats adopt the bound slot's state without transmitting.
+    TestController telemetry;
+    esp32_ble_tracker::ESP32BLETracker telemetry_tracker;
+    FastconLight telemetry_slot(0);
+    light::LightState telemetry_state;
+    telemetry_state.output = &telemetry_slot;
+    telemetry_slot.setup_state(&telemetry_state);
+    telemetry_slot.set_controller(&telemetry);
+    telemetry_slot.set_slot(1);
+    telemetry_slot.bind_slot(2);
+    telemetry.register_light(&telemetry_slot);
+    telemetry.set_discovery(&telemetry_tracker, 4, 30);
+    telemetry.tracker_ = &telemetry_tracker;
+    telemetry.mesh_key_ = {0x31, 0x32, 0x33, 0x34};
+    telemetry.discovery_.phase = DiscoveryPhase::DONE;
+    receive(telemetry, state_heartbeat(telemetry.mesh_key_, 2, 0xff, true));
+    assert(telemetry_state.current_values.is_on());
+    assert(telemetry_state.current_values.get_brightness() == 1.0f);
+    telemetry_slot.write_state(&telemetry_state); // ESPHome's follow-up write must be suppressed
+    assert(telemetry.is_queue_empty());
+    receive(telemetry, state_heartbeat(telemetry.mesh_key_, 2, 0xff)); // equal-state frame is a no-op
+    assert(telemetry_state.current_values.is_on());
+    assert(telemetry_state.current_values.get_brightness() == 1.0f);
+    assert(telemetry.is_queue_empty());
+    receive(telemetry, state_heartbeat(telemetry.mesh_key_, 2, 0xbf));
+    assert(telemetry_state.current_values.get_brightness() < 1.0f);
+    telemetry_slot.write_state(&telemetry_state);
+    assert(telemetry.is_queue_empty());
+    receive(telemetry, state_heartbeat(telemetry.mesh_key_, 2, 0x00));
+    assert(!telemetry_state.current_values.is_on());
+    telemetry_slot.write_state(&telemetry_state);
+    assert(telemetry.is_queue_empty());
+    receive(telemetry, state_heartbeat(telemetry.mesh_key_, 7, 0xff));
+    assert(!telemetry_state.current_values.is_on());
+    assert(telemetry.is_queue_empty());
+
+    // A telemetry mirror must not survive an unready write_state early-return.
+    TestController leak;
+    esp32_ble_tracker::ESP32BLETracker leak_tracker;
+    FastconLight leak_slot(0);
+    light::LightState leak_state;
+    leak_state.output = &leak_slot;
+    leak_slot.setup_state(&leak_state);
+    leak_slot.set_controller(&leak);
+    leak_slot.set_slot(1);
+    leak_slot.bind_slot(2);
+    leak.register_light(&leak_slot);
+    leak.set_discovery(&leak_tracker, 4, 30);
+    leak.tracker_ = &leak_tracker;
+    leak.mesh_key_ = {0x31, 0x32, 0x33, 0x34};
+    leak.discovery_.phase = DiscoveryPhase::ENUMERATE;
+    leak.discovery_.count = 1;
+    leak.discovery_.bulbs[0].light_id = 2;
+    leak.discovery_.bulbs[0].claimed = 1;
+    leak.discovery_io_ = TestController::DiscoveryIO::SCAN;
+    assert(!leak.ready());
+    receive(leak, state_heartbeat(leak.mesh_key_, 2, 0xff));
+    assert(leak_state.current_values.is_on());
+    leak_slot.write_state(&leak_state); // discovery's unready early-return
+    assert(leak.is_queue_empty());
+    leak.discovery_.phase = DiscoveryPhase::DONE;
+    assert(leak.ready());
+    leak_slot.write_state(&leak_state); // matching user write must not be eaten by stale mirror
+    assert(!leak.is_queue_empty());
+
+    // A restored DONE controller periodically listens only when it has claimed bulbs.
+    TestController steady;
+    esp32_ble_tracker::ESP32BLETracker steady_tracker;
+    prepare(steady, steady_tracker, 4);
+    steady.discovery_.phase = DiscoveryPhase::DONE;
+    steady.discovery_stopped_ = false;
+    steady.discovery_.count = 1;
+    steady.discovery_.bulbs[0].light_id = 2;
+    steady.discovery_.bulbs[0].claimed = 1;
+    steady.discovery_io_ = TestController::DiscoveryIO::SEND;
+    steady.loop(); // enter REST and begin its timer
+    assert(steady_tracker.starts == 0);
+    test_now += 9999;
+    steady.loop();
+    assert(steady_tracker.starts == 0);
+    test_now += 1;
+    steady.loop();
+    assert(steady_tracker.starts == 1 && steady.discovery_io_ == TestController::DiscoveryIO::SCAN);
+    steady_tracker.tick(steady); // confirm asynchronous scan start
+    test_now += 200;
+    steady.loop();
+    assert(steady.discovery_io_ == TestController::DiscoveryIO::STOPPING);
+    steady_tracker.tick(steady); // scan-stop completion calls on_scan_end()
+    steady.loop();
+    assert(steady.discovery_io_ == TestController::DiscoveryIO::REST);
+    test_now += 9999;
+    steady.loop();
+    assert(steady_tracker.starts == 1);
+    test_now += 1;
+    steady.loop();
+    assert(steady_tracker.starts == 2 && steady.discovery_io_ == TestController::DiscoveryIO::SCAN);
+
+    TestController no_claims;
+    esp32_ble_tracker::ESP32BLETracker no_claims_tracker;
+    prepare(no_claims, no_claims_tracker, 4);
+    no_claims.discovery_.phase = DiscoveryPhase::DONE;
+    no_claims.discovery_stopped_ = false;
+    no_claims.discovery_io_ = TestController::DiscoveryIO::REST;
+    no_claims.discovery_io_started_ = test_now;
+    test_now += 20000;
+    no_claims.loop();
+    assert(no_claims_tracker.starts == 0);
+
     std::cout << "Simulated 10000-key sweep: " << test_now - started << " ms; 10000 group probes plus 2500 reclaim WAKE rounds\n";
     std::cout << "Discovery runtime tests passed\n";
 }

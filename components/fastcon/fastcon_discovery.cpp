@@ -103,6 +103,8 @@ namespace esphome
 #ifdef USE_FASTCON_DISCOVERY
         static constexpr uint32_t SCAN_BURST_MS = 200;
         static constexpr uint32_t SCAN_REST_MS = 50;
+        // Beacon cadence is seconds-scale; a 10 s rest bounds sync latency while keeping ESP32 scan duty low.
+        static constexpr uint32_t STEADY_LISTEN_REST_MS = 10000;
         static constexpr uint32_t DISCOVERY_RETRY_MS = 10000;
         static constexpr uint8_t MAX_REPAIR_ATTEMPTS = 3; // per restored bulb, per boot
 
@@ -194,7 +196,9 @@ namespace esphome
 
         bool FastconController::parse_device(const esp32_ble_tracker::ESPBTDevice &device)
         {
-            if (this->tracker_ == nullptr || (this->discovery_io_ != DiscoveryIO::SCAN && this->discovery_io_ != DiscoveryIO::STOPPING) ||
+            if (this->tracker_ == nullptr ||
+                ((this->discovery_io_ != DiscoveryIO::SCAN && this->discovery_io_ != DiscoveryIO::STOPPING) &&
+                 this->discovery_.phase != DiscoveryPhase::DONE) ||
                 this->discovery_failed_ || this->restart_discovery_)
                 return false;
             bool handled = false;
@@ -253,6 +257,12 @@ namespace esphome
                 if (!decode_heartbeat(frame, key, id))
                     continue;
                 handled = true;
+                uint8_t state = 0;
+                uint8_t state_id = 0;
+                if (decode_heartbeat_state(frame, key, state_id, state) && state_id == id)
+                    for (auto *light : this->lights_)
+                        if (light->get_slot() != 0 && light->get_light_id() == id)
+                            light->adopt_radio_state(state);
                 if (this->discovery_.phase == DiscoveryPhase::RECOVERY)
                 {
                     this->heartbeat_seen_ = true;
@@ -531,6 +541,52 @@ namespace esphome
                 if (this->discovery_failed_)
                     this->save_discovery_();
                 this->finish_factory_phase_();
+            }
+            if (this->discovery_.phase == DiscoveryPhase::DONE && !this->discovery_stopped_ &&
+                this->claimed_count_() > 0)
+            {
+                // DONE skips command rounds: briefly listen for bulb telemetry, then rest.
+                switch (this->discovery_io_)
+                {
+                case DiscoveryIO::SEND:
+                case DiscoveryIO::DRAIN:
+                    this->discovery_io_ = DiscoveryIO::REST;
+                    this->discovery_io_started_ = now;
+                    break;
+                case DiscoveryIO::REST:
+                    if (now - this->discovery_io_started_ >= STEADY_LISTEN_REST_MS)
+                    {
+                        this->scan_finished_ = false;
+                        this->scan_started_ = false;
+                        this->tracker_->start_scan();
+                        this->discovery_io_ = DiscoveryIO::SCAN;
+                        this->discovery_io_started_ = now;
+                    }
+                    break;
+                case DiscoveryIO::SCAN:
+                    if (this->scan_finished_ ||
+                        (this->scan_started_ && now - this->scan_started_at_ >= SCAN_BURST_MS))
+                    {
+                        this->tracker_->stop_scan();
+                        this->discovery_io_ = DiscoveryIO::STOPPING;
+                        this->discovery_io_started_ = now;
+                    }
+                    else if (now - this->discovery_io_started_ > 3000)
+                    {
+                        this->tracker_->stop_scan();
+                        this->discovery_io_ = DiscoveryIO::STOPPING;
+                        this->discovery_io_started_ = now;
+                    }
+                    break;
+                case DiscoveryIO::STOPPING:
+                    if (this->scan_finished_ || now - this->discovery_io_started_ > 3000)
+                    {
+                        this->discovery_io_ = DiscoveryIO::REST;
+                        this->discovery_io_started_ = now;
+                    }
+                    break;
+                }
+                return;
             }
             if (this->discovery_stopped_ || this->discovery_.phase == DiscoveryPhase::DONE ||
                 this->discovery_.phase == DiscoveryPhase::FAILED)

@@ -42,6 +42,7 @@ namespace esphome
             uint8_t get_slot() const { return slot_; }
             void bind_slot(uint8_t light_id);
             void mirror_discovery_on();
+            bool adopt_radio_state(uint8_t state);
             light::LightState *get_state() const { return state_; }
             // Which LEDs the bulb has, so Home Assistant only offers controls that do something
             void set_supports_rgb(bool supports) { supports_rgb_ = supports; }

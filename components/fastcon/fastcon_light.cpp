@@ -39,6 +39,27 @@ namespace esphome
                 this->status_clear_warning();
         }
 
+        bool FastconLight::adopt_radio_state(uint8_t value)
+        {
+            if (this->state_ == nullptr || (this->slot_ != 0 && this->light_id_ == 0))
+                return false;
+            const bool on = (value & 0x80) != 0;
+            const float brightness = (value & 0x7f) / 127.0f;
+            if (this->state_->current_values.is_on() == on &&
+                this->state_->current_values.get_brightness() == brightness)
+                return false;
+            auto call = this->state_->make_call();
+            call.set_state(on);
+            call.set_brightness(brightness);
+            call.set_transition_length(0);
+            // write_state() returns before consuming mirrored_data_ while discovery is not ready;
+            // only install this one-shot mirror when that write can consume it immediately.
+            if (this->controller_ != nullptr && this->controller_->ready())
+                this->mirrored_data_ = {value};
+            call.perform();
+            return true;
+        }
+
         void FastconLight::mirror_discovery_on()
         {
             if (this->state_ == nullptr || this->light_id_ == 0)
