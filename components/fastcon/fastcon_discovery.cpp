@@ -442,7 +442,7 @@ namespace esphome
                                  this->claimed_count_() < this->discovery_.count;
             this->discovery_.phase = pending ? DiscoveryPhase::FACTORY :
                                      found ? DiscoveryPhase::DONE : DiscoveryPhase::FAILED;
-            this->discovery_stopped_ = true;
+            this->discovery_stopped_ = pending || !found;
             if (pending)
                 ESP_LOGW(TAG, "Factory keying partially confirmed; pending identities retained. Reboot to retry");
             if (!this->save_discovery_())

@@ -607,11 +607,44 @@ static void test_telemetry_scan_defers_to_inflight_control()
     test_stop_advertising_result = ESP_OK;
 }
 
+static void test_fresh_done_keeps_passive_telemetry()
+{
+    test_preferences.clear();
+    test_advertisements.clear();
+    TestController c;
+    esp32_ble_tracker::ESP32BLETracker tracker;
+    prepare(c, tracker, 1);
+    const std::vector<uint8_t> factory{0x4e, 1, 2, 3, 0xe8, 0x70, 0x72, 0xf2, 0xe7, 0x70,
+                                       0x2a, 0xa8, DEFAULT_ENCRYPT_KEY[0], DEFAULT_ENCRYPT_KEY[1],
+                                       DEFAULT_ENCRYPT_KEY[2], DEFAULT_ENCRYPT_KEY[3]};
+    round(c, tracker, factory);
+    assert(c.discovery_.count == 1 && !c.discovery_.bulbs[0].claimed);
+    round(c, tracker, state_heartbeat(c.mesh_key_, 1, 0xff));
+    assert(c.discovery_.phase == DiscoveryPhase::DONE && c.discovery_.bulbs[0].claimed);
+    // Allow the existing completion group command to drain before measuring telemetry.
+    for (int i = 0; i < 1000 && (!c.is_queue_empty() || c.adv_state_ != TestController::AdvertiseState::IDLE); i++) {
+        test_now += 10;
+        c.loop();
+        tracker.tick(c);
+    }
+    assert(c.is_queue_empty() && c.adv_state_ == TestController::AdvertiseState::IDLE);
+    const auto scans_before = tracker.starts;
+    const auto ads_before = test_advertisements.size();
+    for (int i = 0; i < 6000; i++) {
+        test_now += 10;
+        c.loop();
+        tracker.tick(c);
+    }
+    assert(tracker.starts - scans_before >= 3);
+    assert(test_advertisements.size() == ads_before);
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1) {
         const std::string which(argv[1]);
-        if (which == "telemetry") test_telemetry_scan_defers_to_inflight_control();
+        if (which == "fresh-telemetry") test_fresh_done_keeps_passive_telemetry();
+        else if (which == "telemetry") test_telemetry_scan_defers_to_inflight_control();
         else if (which == "failed") test_stop_failed_completion();
         else if (which == "missing") test_stop_missing_completion();
         else if (which == "immediate") test_stop_immediate_failure();
@@ -619,6 +652,7 @@ int main(int argc, char **argv)
         else return 2;
         return 0;
     }
+    test_fresh_done_keeps_passive_telemetry();
     test_telemetry_scan_defers_to_inflight_control();
     test_stop_failed_completion();
     test_stop_missing_completion();
