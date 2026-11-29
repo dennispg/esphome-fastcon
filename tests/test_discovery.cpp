@@ -145,8 +145,83 @@ static void test_restored_slot_conflicts_with_explicit_light()
     assert(third.ready() && third.mesh_key_ == key && third_slot.get_light_id() == 1 && !third_slot.warning);
 }
 
+static std::vector<uint8_t> decode_control(const std::vector<uint8_t> &packet)
+{
+    std::vector<uint8_t> rf(15, 0);
+    rf.insert(rf.end(), packet.begin(), packet.end());
+    WhiteningContext ctx;
+    whitening_init(0x25, ctx);
+    whitening_encode(rf, ctx);
+    const std::array<uint8_t, 4> key{0x31, 0x32, 0x33, 0x34};
+    for (size_t i = 25; i < 37; i++) rf[i] ^= key[(i - 25) & 3];
+    return std::vector<uint8_t>(rf.begin() + 25, rf.begin() + 37);
+}
+
+static void test_replaced_color_write()
+{
+    TestController controller;
+    controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    controller.set_max_queue_size(1);
+    controller.set_repeat_count(1);
+    FastconLight bulb(1);
+    bulb.set_controller(&controller);
+    light::LightState state;
+    bulb.setup_state(&state);
+    state.current_values.red = 0;
+    state.current_values.green = 0;
+    state.current_values.blue = 1;
+    bulb.write_state(&state); // restore OFF blue
+    state.current_values.state = true;
+    bulb.write_state(&state);
+    bulb.write_state(&state); // explicit resend forces full blue
+    assert(decode_control(controller.queue_.front().data)[0] == 0x72);
+    controller.loop(); // blue was actually advertised
+    esp_ble_gap_cb_param_t started{};
+    started.adv_start_cmpl.status = ESP_BT_STATUS_SUCCESS;
+    controller.gap_event_handler(ESP_GAP_BLE_ADV_START_COMPLETE_EVT, &started);
+    test_now += 1000; controller.loop();
+    test_now += 1000; controller.loop();
+    state.current_values.state = false;
+    bulb.write_state(&state);
+    controller.loop(); // off was actually advertised
+    test_now += 1000; controller.loop();
+    test_now += 1000; controller.loop();
+
+    state.current_values.red = 1;
+    state.current_values.blue = 0;
+    state.current_values.state = true;
+    bulb.write_state(&state);
+    state.current_values.state = false;
+    bulb.write_state(&state);
+    state.current_values.state = true;
+    bulb.write_state(&state);
+    assert(controller.queue_.size() == 1);
+    const auto red = decode_control(controller.queue_.front().data);
+    assert(red[0] == 0x72 && red[1] == 1 && red[2] == 0xff && red[3] == 0 && red[4] == 0xff && red[5] == 0);
+    controller.loop();
+    assert(decode_control(std::vector<uint8_t>(test_advertisements.back().begin() + 7,
+                                               test_advertisements.back().end())) == red);
+    controller.gap_event_handler(ESP_GAP_BLE_ADV_START_COMPLETE_EVT, &started);
+    test_now += 1000; controller.loop();
+    test_now += 1000; controller.loop();
+    state.current_values.state = false;
+    bulb.write_state(&state);
+    controller.loop();
+    test_now += 1000; controller.loop();
+    test_now += 1000; controller.loop();
+    state.current_values.state = true;
+    bulb.write_state(&state);
+    assert(controller.queue_.size() == 1);
+    const auto short_on = decode_control(controller.queue_.front().data);
+    assert(short_on[0] == 0x22 && short_on[1] == 1 && short_on[2] == 0xff);
+    controller.loop();
+    assert(decode_control(std::vector<uint8_t>(test_advertisements.back().begin() + 7,
+                                               test_advertisements.back().end())) == short_on);
+}
+
 int main()
 {
+    test_replaced_color_write();
     test_restored_slot_conflicts_with_explicit_light();
     test_advertisements.clear();
     test_preferences.clear();

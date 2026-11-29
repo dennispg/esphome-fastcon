@@ -1,6 +1,7 @@
 #pragma once
 
 #include <deque>
+#include <functional>
 #include "esphome/core/defines.h"
 #include "esphome/core/preferences.h"
 #include "discovery.h"
@@ -67,8 +68,12 @@ namespace esphome
             std::vector<uint8_t> get_light_data(const light::LightColorValues &values);
             std::vector<uint8_t> single_control(uint32_t addr, const std::vector<uint8_t> &light_data);
 
-            void queueCommand(uint32_t light_id_, const std::vector<uint8_t> &data);
+            void queueCommand(uint32_t light_id_, const std::vector<uint8_t> &data,
+                              std::function<void()> on_sent = {});
 
+            // While a full-color advertisement awaits GAP confirmation, even an old
+            // baseline cannot safely license a short command.
+            bool color_in_flight() const { return static_cast<bool>(active_on_sent_); }
             void clear_queue();
             bool is_queue_empty() const
             {
@@ -112,7 +117,7 @@ namespace esphome
             // light_data is the same 1- or 6-byte light data as for single control. Commands still
             // queued for member_light_ids are dropped, since the group command supersedes them.
             void send_group(uint8_t group_id, const std::vector<uint8_t> &light_data,
-                            const std::vector<uint8_t> &member_light_ids);
+                            const std::vector<uint8_t> &member_light_ids, std::function<void()> on_sent = {});
             // Start one of the bulbs' built-in effects on a group; the bulbs then run it by themselves.
             // flash jumps between the steps, otherwise they fade. speed is 1-100, higher is faster.
             // steps: up to 9, each a bit set of 0x01 blue, 0x02 red, 0x04 green, 0x08 warm white,
@@ -190,7 +195,10 @@ namespace esphome
                 uint32_t light_id;
                 std::vector<uint8_t> data;
                 uint8_t sends_left;
+                std::function<void()> on_sent{};
             };
+
+            std::function<void()> active_on_sent_;
 
             std::deque<Command> queue_;
             mutable std::mutex queue_mutex_;

@@ -13,7 +13,8 @@ namespace esphome
     {
         static const char *const TAG = "fastcon.controller";
 
-        void FastconController::queueCommand(uint32_t light_id_, const std::vector<uint8_t> &data)
+        void FastconController::queueCommand(uint32_t light_id_, const std::vector<uint8_t> &data,
+                                             std::function<void()> on_sent)
         {
 #ifdef USE_FASTCON_DISCOVERY
             if (!this->ready())
@@ -28,6 +29,7 @@ namespace esphome
                 if (cmd.light_id == light_id_)
                 {
                     cmd.data = data;
+                    cmd.on_sent = std::move(on_sent);
                     cmd.sends_left = repeat_count_;
                     ESP_LOGV(TAG, "Replaced pending command for light %u", (unsigned) light_id_);
                     return;
@@ -41,7 +43,7 @@ namespace esphome
                 return;
             }
 
-            queue_.push_back(Command{light_id_, data, repeat_count_});
+            queue_.push_back(Command{light_id_, data, repeat_count_, std::move(on_sent)});
             ESP_LOGV(TAG, "Command queued, queue size: %u", (unsigned) queue_.size());
         }
 
@@ -102,8 +104,11 @@ namespace esphome
                 }
                 else
                 {
+                    if (this->active_on_sent_)
+                        this->active_on_sent_();
                     ESP_LOGV(TAG, "Bluetooth controller confirmed advertising started");
                 }
+                this->active_on_sent_ = {};
                 break;
             case ESP_GAP_BLE_ADV_STOP_COMPLETE_EVT:
                 if (param->adv_stop_cmpl.status != ESP_BT_STATUS_SUCCESS)
@@ -251,6 +256,7 @@ namespace esphome
                     return;
                 }
 
+                this->active_on_sent_ = cmd.on_sent;
                 err = esp_ble_gap_start_advertising(&adv_params);
                 if (err != ESP_OK)
                 {
@@ -258,6 +264,7 @@ namespace esphome
                     if (this->tracker_ != nullptr && !this->ready())
                         this->discovery_failed_ = true;
 #endif
+                    this->active_on_sent_ = {};
                     ESP_LOGW(TAG, "Error starting advertisement (err=%d): %s", err, esp_err_to_name(err));
                     return;
                 }
@@ -467,7 +474,7 @@ namespace esphome
         // command type 5 and the same packet format as single control; only the inner payload differs.
 
         void FastconController::send_group(uint8_t group_id, const std::vector<uint8_t> &light_data,
-                                           const std::vector<uint8_t> &member_light_ids)
+                                           const std::vector<uint8_t> &member_light_ids, std::function<void()> on_sent)
         {
             // inner: ((len+3)<<4)|3, device type 0xA82A (lights, little-endian), group id, light data
             std::vector<uint8_t> inner(12, 0);
@@ -482,7 +489,7 @@ namespace esphome
             // repeats), so an older single-bulb command can't go out after it and undo it. Likewise a
             // pending "on" from starting an effect on this group, which would follow this command.
             drop_queued_(member_light_ids, {GROUP_ON_QUEUE_KEY + group_id});
-            queueCommand(GROUP_QUEUE_KEY + group_id, generate_command(5, 0, inner, true));
+            queueCommand(GROUP_QUEUE_KEY + group_id, generate_command(5, 0, inner, true), std::move(on_sent));
         }
 
         void FastconController::send_group_scene(uint8_t group_id, bool flash, uint8_t speed, std::vector<uint8_t> steps,
