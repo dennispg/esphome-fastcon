@@ -22,19 +22,11 @@ namespace esphome
 #endif
             std::lock_guard<std::mutex> lock(queue_mutex_);
 
-            // Newest command wins. If this light already has a command waiting
-            // (a first send or a repeat), replace it in place and restart its repeat count.
-            for (auto &cmd : queue_)
-            {
-                if (cmd.light_id == light_id_)
-                {
-                    cmd.data = data;
-                    cmd.on_sent = std::move(on_sent);
-                    cmd.sends_left = repeat_count_;
-                    ESP_LOGV(TAG, "Replaced pending command for light %u", (unsigned) light_id_);
-                    return;
-                }
-            }
+            // Remove the old command and any pending repeats before appending the newer
+            // one: overlapping groups must transmit in surviving chronological order.
+            queue_.erase(std::remove_if(queue_.begin(), queue_.end(),
+                                        [&](const Command &cmd) { return cmd.light_id == light_id_; }),
+                         queue_.end());
 
             if (queue_.size() >= max_queue_size_)
             {

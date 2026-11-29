@@ -219,8 +219,114 @@ static void test_replaced_color_write()
                                                test_advertisements.back().end())) == short_on);
 }
 
+// Capture actual configured advertisements, confirming each start before advancing time.
+static std::vector<std::vector<uint8_t>> drain_controls(TestController &controller)
+{
+    std::vector<std::vector<uint8_t>> frames;
+    esp_ble_gap_cb_param_t started{};
+    started.adv_start_cmpl.status = ESP_BT_STATUS_SUCCESS;
+    for (int i = 0; i < 100; i++)
+    {
+        const auto before = test_advertisements.size();
+        controller.loop();
+        if (test_advertisements.size() != before)
+        {
+            const auto &ad = test_advertisements.back();
+            frames.push_back(decode_control(std::vector<uint8_t>(ad.begin() + 7, ad.end())));
+            controller.gap_event_handler(ESP_GAP_BLE_ADV_START_COMPLETE_EVT, &started);
+        }
+        test_now += 1000;
+    }
+    return frames;
+}
+
+static void test_group_replacement_order()
+{
+    TestController controller;
+    controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    controller.send_group(0, {0xff}, {1, 2, 3});
+    controller.send_group(2, {0xff}, {1, 2});
+    controller.send_group(0, {0x00}, {1, 2, 3});
+    const auto frames = drain_controls(controller);
+    assert(frames.size() == 2);
+    assert(frames[0][3] == 2 && frames[0][4] == 0xff);
+    assert(frames[1][3] == 0 && frames[1][4] == 0x00);
+    bool lights[] = {false, false, false};
+    for (const auto &frame : frames)
+        for (int i = 0; i < 3; i++)
+            if (frame[3] == 0 || (frame[3] == 2 && i < 2)) lights[i] = frame[4] != 0;
+    assert(!lights[0] && !lights[1] && !lights[2]);
+}
+
+static void test_numbered_group_replacement_order()
+{
+    TestController controller;
+    controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    controller.send_group(1, {0xff}, {1, 2});
+    controller.send_group(2, {0xff}, {2, 3});
+    controller.send_group(1, {0x00}, {1, 2});
+    const auto frames = drain_controls(controller);
+    assert(frames.size() == 2);
+    assert(frames[0][3] == 2 && frames[0][4] == 0xff);
+    assert(frames[1][3] == 1 && frames[1][4] == 0x00);
+    bool lights[] = {false, false, false};
+    for (const auto &frame : frames)
+        for (int i = 0; i < 3; i++)
+            if ((frame[3] == 1 && i < 2) || (frame[3] == 2 && i > 0)) lights[i] = frame[4] != 0;
+    assert(!lights[0] && !lights[1] && lights[2]);
+}
+
+static void test_replaced_repeats_and_single_light()
+{
+    TestController controller;
+    controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    controller.set_repeat_count(3);
+    controller.send_group(0, {0xff}, {1, 2});
+    controller.send_group(0, {0x00}, {1, 2});
+    auto frames = drain_controls(controller);
+    assert(frames.size() == 3);
+    for (const auto &frame : frames) assert(frame[3] == 0 && frame[4] == 0);
+
+    // Supersede an already-transmitted ON and its pending round-robin repeat.
+    controller.send_group(0, {0xff}, {1, 2});
+    controller.loop();
+    esp_ble_gap_cb_param_t started{};
+    started.adv_start_cmpl.status = ESP_BT_STATUS_SUCCESS;
+    controller.gap_event_handler(ESP_GAP_BLE_ADV_START_COMPLETE_EVT, &started);
+    controller.send_group(0, {0x00}, {1, 2});
+    frames = drain_controls(controller);
+    assert(frames.size() == 3);
+    for (const auto &frame : frames) assert(frame[3] == 0 && frame[4] == 0);
+
+    // Distinct unreplaced commands still repeat in round-robin order.
+    controller.set_repeat_count(2);
+    controller.send_group(1, {0xff}, {1});
+    controller.send_group(2, {0xff}, {2});
+    frames = drain_controls(controller);
+    assert(frames.size() == 4);
+    assert(frames[0][3] == 1 && frames[1][3] == 2 && frames[2][3] == 1 && frames[3][3] == 2);
+
+    controller.set_repeat_count(1);
+    FastconLight bulb(1);
+    bulb.set_controller(&controller);
+    light::LightState state;
+    bulb.setup_state(&state);
+    bulb.write_state(&state);
+    state.current_values.state = true;
+    state.current_values.brightness = 0.5f;
+    bulb.write_state(&state);
+    state.current_values.state = false;
+    bulb.write_state(&state);
+    frames = drain_controls(controller);
+    assert(frames.size() == 1);
+    assert(frames[0][1] == 1 && frames[0][2] == 0);
+}
+
 int main()
 {
+    test_group_replacement_order();
+    test_numbered_group_replacement_order();
+    test_replaced_repeats_and_single_light();
     test_replaced_color_write();
     test_restored_slot_conflicts_with_explicit_light();
     test_advertisements.clear();

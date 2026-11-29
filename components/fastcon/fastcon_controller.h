@@ -189,7 +189,8 @@ namespace esphome
             void queue_discovery_(uint32_t target, const std::vector<uint8_t> &data);
 #endif
             // One pending command per light. A newer command for the same light
-            // replaces the older one in place, so stale states never queue up behind each other.
+            // removes the older command (and any of its pending repeats) and is
+            // appended to the queue, so transmission order stays chronological.
             struct Command
             {
                 uint32_t light_id;
