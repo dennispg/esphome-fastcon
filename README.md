@@ -33,8 +33,8 @@ esp32:
   framework:
     type: arduino
 
-# Required by the component. Don't add esp32_ble_tracker unless something else
-# needs it: see "Bulbs don't respond" under Troubleshooting.
+# Required by the component. Add esp32_ble_tracker only if receiving state
+# or another component needs it; see "Bulbs don't respond" under Troubleshooting.
 esp32_ble_server:
 
 # Source configuration (pinned to a release; use @main for the latest unreleased changes)
@@ -93,6 +93,12 @@ button:
 If the Bluetooth controller rejects an advertisement, the log shows a `fastcon.controller` warning such as `failed to start advertising (status N)`. Without it, a command that never went out would look the same in the logs as one that did.
 
 The queue keeps at most one pending command per light: a newer command for a light replaces one that is still waiting (including a pending repeat), so stale states never pile up behind each other and lights always end in the latest state.
+
+### Receiving bulb state
+
+When `esp32_ble_tracker` is present, Fastcon can receive keyed `0x22` heartbeats and update the matching single-bulb entity's on/off and brightness without sending a command back. This works with both explicit keys and auto-discovery (for bound slots). Color is not reported. Heartbeats are not command acknowledgments, and the protocol checksum is not authentication.
+
+Receiving requires the tracker to actually scan. Explicit-key configurations do not start scans themselves; they receive during scans started by the tracker or other automations. Continuous scanning competes with command advertising, so consider short scheduled scans with `continuous: false`. Discovery manages its own scan windows. Without a tracker, the component is transmit-only and entity state is optimistic.
 
 ### Tuning for speed and reliability
 
@@ -256,7 +262,7 @@ These layouts were worked out by analysing the brMesh Android app (5.92), for in
 
 ## Auto-Discovery
 
-Auto-discovery is **opt-in and experimental**. Existing hexadecimal `mesh_key` configurations do not scan, pair or change bulb keys. FastCon uses manufacturer-specific BLE **advertisements**, not GATT connections or Bluetooth SIG Mesh. Discovery responses/heartbeats can confirm membership; they are not command acknowledgments or light-state telemetry. Home Assistant state remains optimistic.
+Auto-discovery is **opt-in and experimental**. Existing hexadecimal `mesh_key` configurations do not initiate scans, pair or change bulb keys. FastCon uses manufacturer-specific BLE **advertisements**, not GATT connections or Bluetooth SIG Mesh. Discovery heartbeats can confirm membership; state-bearing heartbeats are described under [Receiving bulb state](#receiving-bulb-state).
 
 ### Flashing four lights once
 

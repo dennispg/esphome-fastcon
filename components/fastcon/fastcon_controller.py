@@ -4,6 +4,7 @@ import esphome.final_validate as fv
 from esphome import automation
 from esphome.components import esp32_ble, esp32_ble_tracker, light
 from esphome.const import CONF_ID, CONF_LIGHT_ID
+from esphome.core import CORE
 
 DEPENDENCIES = ["esp32_ble"]
 
@@ -182,6 +183,11 @@ async def to_code(config):
             f'fnv1_hash("fastcon.discovery.{config[CONF_ID]}")'
         )))
     else:
+        tracker = CORE.config.get("esp32_ble_tracker")
+        if tracker is not None:
+            await esp32_ble_tracker.register_ble_device(
+                var, {esp32_ble_tracker.CONF_ESP32_BLE_ID: tracker[CONF_ID]}
+            )
         mesh_key = int(str(config[CONF_MESH_KEY]), 16)
         key_bytes = [(mesh_key >> (i * 8)) & 0xFF for i in range(3, -1, -1)]
         cg.add(var.set_mesh_key(key_bytes))

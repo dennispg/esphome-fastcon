@@ -212,8 +212,9 @@ namespace esphome
 
         bool FastconController::parse_device(const esp32_ble_tracker::ESPBTDevice &device)
         {
-            if (this->tracker_ == nullptr ||
-                ((this->discovery_io_ != DiscoveryIO::SCAN && this->discovery_io_ != DiscoveryIO::STOPPING) &&
+            if (this->tracker_ == nullptr)
+                return this->parse_state_device_(device);
+            if (((this->discovery_io_ != DiscoveryIO::SCAN && this->discovery_io_ != DiscoveryIO::STOPPING) &&
                  this->discovery_.phase != DiscoveryPhase::DONE) ||
                 this->discovery_failed_ || this->restart_discovery_)
                 return false;

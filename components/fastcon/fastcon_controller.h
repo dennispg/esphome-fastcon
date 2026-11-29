@@ -5,9 +5,11 @@
 #include "esphome/core/defines.h"
 #include "esphome/core/preferences.h"
 #include "discovery.h"
+#if defined(USE_FASTCON_DISCOVERY) || defined(USE_ESP32_BLE_TRACKER)
+#include "esphome/components/esp32_ble_tracker/esp32_ble_tracker.h"
+#endif
 #ifdef USE_FASTCON_DISCOVERY
 #include "esphome/components/esp32_ble/ble.h"
-#include "esphome/components/esp32_ble_tracker/esp32_ble_tracker.h"
 #endif
 #include <initializer_list>
 #include <mutex>
@@ -27,7 +29,7 @@ namespace esphome
         class FastconLight;
 
         class FastconController : public Component
-#ifdef USE_FASTCON_DISCOVERY
+#if defined(USE_FASTCON_DISCOVERY) || defined(USE_ESP32_BLE_TRACKER)
                                 , public esp32_ble_tracker::ESPBTDeviceListener
 #endif
         {
@@ -60,6 +62,8 @@ namespace esphome
                     scan_ended_at_ = millis();
                 scan_finished_ = true;
             }
+#elif defined(USE_ESP32_BLE_TRACKER)
+            bool parse_device(const esp32_ble_tracker::ESPBTDevice &device) override;
 #endif
             void setup() override;
             void loop() override;
@@ -138,6 +142,9 @@ namespace esphome
             void assign_all_members();
 
         protected:
+#if defined(USE_FASTCON_DISCOVERY) || defined(USE_ESP32_BLE_TRACKER)
+            bool parse_state_device_(const esp32_ble_tracker::ESPBTDevice &device);
+#endif
             uint32_t preference_key_{0};
             ESPPreferenceObject preference_;
             DiscoveryRecord discovery_{};

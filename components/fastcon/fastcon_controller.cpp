@@ -13,6 +13,34 @@ namespace esphome
     {
         static const char *const TAG = "fastcon.controller";
 
+#if defined(USE_FASTCON_DISCOVERY) || defined(USE_ESP32_BLE_TRACKER)
+        bool FastconController::parse_state_device_(const esp32_ble_tracker::ESPBTDevice &device)
+        {
+            if (!this->ready())
+                return false;
+            bool handled = false;
+            for (const auto &manufacturer : device.get_manufacturer_datas())
+            {
+                if (manufacturer.uuid != esp32_ble_tracker::ESPBTUUID::from_uint16(0xfff0))
+                    continue;
+                uint8_t id = 0, state = 0;
+                if (!decode_heartbeat_state(manufacturer.data, this->mesh_key_, id, state))
+                    continue;
+                handled = true;
+                for (auto *light : this->lights_)
+                    if (light->get_light_id() == id)
+                        light->adopt_radio_state(state);
+            }
+            return handled;
+        }
+#endif
+#if defined(USE_ESP32_BLE_TRACKER) && !defined(USE_FASTCON_DISCOVERY)
+        bool FastconController::parse_device(const esp32_ble_tracker::ESPBTDevice &device)
+        {
+            return this->parse_state_device_(device);
+        }
+#endif
+
         void FastconController::queueCommand(uint32_t light_id_, const std::vector<uint8_t> &data,
                                              std::function<void()> on_sent)
         {
