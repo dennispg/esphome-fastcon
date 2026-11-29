@@ -234,11 +234,18 @@ namespace esphome
             {
                 IDLE,
                 ADVERTISING,
+                STOPPING,
                 GAP
             };
 
             AdvertiseState adv_state_{AdvertiseState::IDLE};
             uint32_t state_start_time_{0};
+            // Pace rejected requests and watchdog retries; permit late completions before giving up.
+            static constexpr uint32_t STOP_RETRY_MS = 250;
+            static constexpr uint8_t STOP_MAX_ATTEMPTS = 24;
+            uint32_t stop_attempt_at_{0};
+            uint8_t stop_attempts_{0};
+            bool stop_retry_pending_{false};
 
             // Protocol implementation
             std::vector<uint8_t> generate_command(uint8_t n, uint32_t light_id_, const std::vector<uint8_t> &data, bool forward = true);

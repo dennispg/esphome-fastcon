@@ -27,6 +27,19 @@ public:
     using FastconController::repair_attempts_;
     using FastconController::discovery_stopped_;
     using FastconController::tracker_;
+    using FastconController::adv_state_;
+    using FastconController::AdvertiseState;
+    bool auto_stop_completion{true};
+    void loop() override
+    {
+        const auto calls = test_stop_advertising_calls;
+        FastconController::loop();
+        if (auto_stop_completion && calls != test_stop_advertising_calls && test_stop_advertising_result == ESP_OK)
+        {
+            esp_ble_gap_cb_param_t stopped{};
+            gap_event_handler(ESP_GAP_BLE_ADV_STOP_COMPLETE_EVT, &stopped);
+        }
+    }
 };
 
 static std::vector<uint8_t> heartbeat(const std::array<uint8_t, 4> &key, uint8_t id)
@@ -451,8 +464,95 @@ static void test_scan_defers_control()
     assert(frames.size() == 1);
 }
 
-int main()
+static void begin_stop_test(TestController &c)
 {
+    test_stop_advertising_calls = 0;
+    test_stop_advertising_result = ESP_OK;
+    c.auto_stop_completion = false;
+    c.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    c.queueCommand(1, c.single_control(1, {0xff}));
+    c.loop();
+    esp_ble_gap_cb_param_t started{};
+    c.gap_event_handler(ESP_GAP_BLE_ADV_START_COMPLETE_EVT, &started);
+    test_now += 50;
+    c.loop();
+}
+
+static void stop_complete(TestController &c, int status)
+{
+    esp_ble_gap_cb_param_t p{};
+    p.adv_stop_cmpl.status = status;
+    c.gap_event_handler(ESP_GAP_BLE_ADV_STOP_COMPLETE_EVT, &p);
+}
+
+static void test_stop_failed_completion()
+{
+    TestController c;
+    begin_stop_test(c);
+    c.queueCommand(2, c.single_control(2, {0xff}));
+    const auto starts = test_start_advertise_calls;
+    stop_complete(c, 1);
+    assert(c.adv_state_ != TestController::AdvertiseState::GAP && c.adv_state_ != TestController::AdvertiseState::IDLE);
+    test_now += 250; c.loop();
+    assert(test_stop_advertising_calls == 2 && test_start_advertise_calls == starts);
+    stop_complete(c, 0);
+    assert(c.adv_state_ == TestController::AdvertiseState::GAP);
+    test_now += 10; c.loop(); c.loop();
+    assert(test_start_advertise_calls == starts + 1);
+    test_stop_advertising_result = ESP_OK; test_stop_advertising_calls = 0;
+}
+
+static void test_stop_missing_completion()
+{
+    TestController c;
+    begin_stop_test(c);
+    for (int i = 0; i < 500; i++) { test_now += 10; c.loop(); }
+    assert(test_stop_advertising_calls == 21);
+    stop_complete(c, 0);
+    assert(c.adv_state_ == TestController::AdvertiseState::GAP);
+    test_stop_advertising_result = ESP_OK; test_stop_advertising_calls = 0;
+}
+
+static void test_stop_immediate_failure()
+{
+    TestController c;
+    test_stop_advertising_calls = 0; test_stop_advertising_result = ESP_OK;
+    c.auto_stop_completion = false;
+    c.queueCommand(1, c.single_control(1, {0xff})); c.loop();
+    test_stop_advertising_result = 1;
+    for (int i = 0; i < 205; i++) { test_now += 10; c.loop(); }
+    assert(test_stop_advertising_calls == 9);
+    assert(c.adv_state_ == TestController::AdvertiseState::ADVERTISING);
+    test_stop_advertising_result = ESP_OK;
+    test_now += 250; c.loop(); stop_complete(c, 0);
+    assert(c.adv_state_ == TestController::AdvertiseState::GAP);
+    test_stop_advertising_result = ESP_OK; test_stop_advertising_calls = 0;
+}
+
+static void test_stop_attempt_cap()
+{
+    TestController c;
+    begin_stop_test(c);
+    for (int i = 0; i < 24; i++) { stop_complete(c, 1); test_now += 250; c.loop(); }
+    assert(test_stop_advertising_calls == 24 && c.adv_state_ == TestController::AdvertiseState::GAP);
+    test_stop_advertising_result = ESP_OK; test_stop_advertising_calls = 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 1) {
+        const std::string which(argv[1]);
+        if (which == "failed") test_stop_failed_completion();
+        else if (which == "missing") test_stop_missing_completion();
+        else if (which == "immediate") test_stop_immediate_failure();
+        else if (which == "cap") test_stop_attempt_cap();
+        else return 2;
+        return 0;
+    }
+    test_stop_failed_completion();
+    test_stop_missing_completion();
+    test_stop_immediate_failure();
+    test_stop_attempt_cap();
     test_start_failure_retry();
     test_async_start_failure_retry();
     test_failed_inflight_newer_wins();

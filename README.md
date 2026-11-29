@@ -92,6 +92,8 @@ button:
 
 If the Bluetooth controller rejects an advertisement, the log shows a `fastcon.controller` warning such as `failed to start advertising (status N)`. Without it, a command that never went out would look the same in the logs as one that did.
 
+Advertising stop requests are retried with backoff; after an accepted request, the radio is treated as idle only after confirmation or a bounded number of attempts.
+
 The queue keeps at most one pending command per light: a newer command for a light replaces one that is still waiting (including a pending repeat), so stale states never pile up behind each other and lights always end in the latest state.
 
 ### Receiving bulb state

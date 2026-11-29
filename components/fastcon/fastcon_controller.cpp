@@ -164,6 +164,8 @@ namespace esphome
                 this->active_command_pending_ = false;
                 break;
             case ESP_GAP_BLE_ADV_STOP_COMPLETE_EVT:
+                if (this->adv_state_ != AdvertiseState::STOPPING)
+                    break;
                 if (param->adv_stop_cmpl.status != ESP_BT_STATUS_SUCCESS)
                 {
 #ifdef USE_FASTCON_DISCOVERY
@@ -172,6 +174,14 @@ namespace esphome
 #endif
                     ESP_LOGW(TAG, "Bluetooth controller failed to stop advertising (status %d)",
                              (int) param->adv_stop_cmpl.status);
+                    this->stop_attempt_at_ = millis();
+                }
+                else
+                {
+                    this->stop_attempts_ = 0;
+                    this->stop_retry_pending_ = false;
+                    this->adv_state_ = AdvertiseState::GAP;
+                    this->state_start_time_ = millis();
                 }
                 break;
 #ifdef USE_FASTCON_DISCOVERY
@@ -340,8 +350,11 @@ namespace esphome
                 if (this->tracker_ != nullptr && !this->ready())
                     duration = this->discovery_adv_duration_;
 #endif
-                if (now - state_start_time_ >= duration)
+                if (now - state_start_time_ >= duration &&
+                    (!stop_retry_pending_ || now - stop_attempt_at_ >= STOP_RETRY_MS))
                 {
+                    stop_attempt_at_ = now;
+                    stop_retry_pending_ = true;
                     const esp_err_t err = esp_ble_gap_stop_advertising();
                     if (err != ESP_OK)
                     {
@@ -352,9 +365,38 @@ namespace esphome
                         ESP_LOGW(TAG, "Error stopping advertisement (err=%d): %s", err, esp_err_to_name(err));
                         break;
                     }
+                    adv_state_ = AdvertiseState::STOPPING;
+                    stop_attempts_ = 1;
+                }
+                break;
+            }
+
+            case AdvertiseState::STOPPING:
+            {
+                if (now - stop_attempt_at_ < STOP_RETRY_MS)
+                    break;
+                if (stop_attempts_ >= STOP_MAX_ATTEMPTS)
+                {
+#ifdef USE_FASTCON_DISCOVERY
+                    if (this->tracker_ != nullptr && !this->ready())
+                        this->discovery_failed_ = true;
+#endif
+                    ESP_LOGW(TAG, "Advertising stop unconfirmed after %u attempts; assuming idle", (unsigned) stop_attempts_);
+                    stop_retry_pending_ = false;
                     adv_state_ = AdvertiseState::GAP;
                     state_start_time_ = now;
-                    ESP_LOGV(TAG, "Stopped advertising, entering gap period");
+                    break;
+                }
+                stop_attempt_at_ = now;
+                ++stop_attempts_;
+                const esp_err_t err = esp_ble_gap_stop_advertising();
+                if (err != ESP_OK)
+                {
+#ifdef USE_FASTCON_DISCOVERY
+                    if (this->tracker_ != nullptr && !this->ready())
+                        this->discovery_failed_ = true;
+#endif
+                    ESP_LOGW(TAG, "Error stopping advertisement (err=%d): %s", err, esp_err_to_name(err));
                 }
                 break;
             }
