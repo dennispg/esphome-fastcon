@@ -100,7 +100,7 @@ The queue keeps at most one pending command per light: a newer command for a lig
 
 When `esp32_ble_tracker` is present, Fastcon can receive keyed `0x22` heartbeats and update the matching single-bulb entity's on/off and brightness without sending a command back. This works with both explicit keys and auto-discovery (for bound slots). Color is not reported. Heartbeats are not command acknowledgments, and the protocol checksum is not authentication.
 
-Receiving requires the tracker to actually scan. Explicit-key configurations do not start scans themselves; they receive during scans started by the tracker or other automations. Continuous scanning competes with command advertising, so consider short scheduled scans with `continuous: false`. Discovery manages its own scan windows. Without a tracker, the component is transmit-only and entity state is optimistic.
+Receiving requires the tracker to actually scan. Explicit-key configurations do not start scans themselves; they receive during scans started by the tracker or other automations. Continuous scanning competes with command advertising, so consider short scheduled scans with `continuous: false`. Discovery manages its own scan windows. Its steady-state listen burst is deferred while a control command is in flight or waiting, avoiding interruptions to active advertising. Without a tracker, the component is transmit-only and entity state is optimistic.
 
 ### Tuning for speed and reliability
 

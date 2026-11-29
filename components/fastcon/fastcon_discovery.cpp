@@ -571,7 +571,8 @@ namespace esphome
                     this->discovery_io_started_ = now;
                     break;
                 case DiscoveryIO::REST:
-                    if (now - this->discovery_io_started_ >= STEADY_LISTEN_REST_MS)
+                    if (now - this->discovery_io_started_ >= STEADY_LISTEN_REST_MS &&
+                        this->adv_state_ == AdvertiseState::IDLE && this->is_queue_empty())
                     {
                         this->scan_finished_ = false;
                         this->scan_started_ = false;

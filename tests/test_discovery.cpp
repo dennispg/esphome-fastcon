@@ -538,17 +538,88 @@ static void test_stop_attempt_cap()
     test_stop_advertising_result = ESP_OK; test_stop_advertising_calls = 0;
 }
 
+static void test_telemetry_scan_defers_to_inflight_control()
+{
+    test_stop_advertising_calls = 0;
+    test_stop_advertising_result = ESP_OK;
+    TestController c;
+    esp32_ble_tracker::ESP32BLETracker tracker;
+    prepare(c, tracker);
+    c.set_repeat_count(1);
+    c.discovery_.phase = DiscoveryPhase::DONE;
+    c.discovery_stopped_ = false;
+    c.discovery_.count = 1;
+    c.discovery_.bulbs[0].light_id = 1;
+    c.discovery_.bulbs[0].claimed = 1;
+    c.discovery_io_ = TestController::DiscoveryIO::SEND;
+    c.loop();
+    assert(c.discovery_io_ == TestController::DiscoveryIO::REST);
+    test_now += 9990;
+    c.queueCommand(1, c.single_control(1, {0xff}));
+    const auto started = test_now;
+    c.loop();
+    assert(c.adv_state_ == TestController::AdvertiseState::ADVERTISING);
+    uint32_t first_stop = 0;
+    bool overlap = false;
+    for (int i = 0; i < 100 && tracker.starts == 0; i++) {
+        test_now += 10;
+        c.loop();
+        tracker.tick(c);
+        if (!first_stop && test_stop_advertising_calls) first_stop = test_now;
+        if ((c.discovery_io_ == TestController::DiscoveryIO::SCAN ||
+             c.discovery_io_ == TestController::DiscoveryIO::STOPPING) &&
+            (c.adv_state_ == TestController::AdvertiseState::ADVERTISING ||
+             c.adv_state_ == TestController::AdvertiseState::STOPPING)) overlap = true;
+        // Continue past an incorrectly early scan to capture the actual stop request.
+        if (tracker.starts && !first_stop) {
+            for (int j = 0; j < 40 && !first_stop; j++) {
+                test_now += 10; c.loop(); tracker.tick(c);
+                if (test_stop_advertising_calls) first_stop = test_now;
+            }
+        }
+    }
+    assert(first_stop && first_stop - started == 50);
+    assert(!overlap);
+    assert(tracker.starts == 1 && c.discovery_io_ == TestController::DiscoveryIO::SCAN);
+    assert(c.adv_state_ == TestController::AdvertiseState::IDLE && c.is_queue_empty());
+    // Commands arriving during a legitimate scan wait for the scanner to finish.
+    c.queueCommand(2, c.single_control(2, {0xff}));
+    c.loop();
+    assert(!c.is_queue_empty() && c.adv_state_ == TestController::AdvertiseState::IDLE);
+
+    // A command already queued on the exact due tick wins over a new scan.
+    TestController queued;
+    esp32_ble_tracker::ESP32BLETracker queued_tracker;
+    prepare(queued, queued_tracker);
+    queued.set_repeat_count(1);
+    queued.discovery_.phase = DiscoveryPhase::DONE;
+    queued.discovery_stopped_ = false;
+    queued.discovery_.count = 1;
+    queued.discovery_.bulbs[0].light_id = 1;
+    queued.discovery_.bulbs[0].claimed = 1;
+    queued.discovery_io_ = TestController::DiscoveryIO::SEND;
+    queued.loop();
+    test_now += 10000;
+    queued.queueCommand(1, queued.single_control(1, {0xff}));
+    queued.loop();
+    assert(queued_tracker.starts == 0 && queued.adv_state_ == TestController::AdvertiseState::ADVERTISING);
+    test_stop_advertising_calls = 0;
+    test_stop_advertising_result = ESP_OK;
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1) {
         const std::string which(argv[1]);
-        if (which == "failed") test_stop_failed_completion();
+        if (which == "telemetry") test_telemetry_scan_defers_to_inflight_control();
+        else if (which == "failed") test_stop_failed_completion();
         else if (which == "missing") test_stop_missing_completion();
         else if (which == "immediate") test_stop_immediate_failure();
         else if (which == "cap") test_stop_attempt_cap();
         else return 2;
         return 0;
     }
+    test_telemetry_scan_defers_to_inflight_control();
     test_stop_failed_completion();
     test_stop_missing_completion();
     test_stop_immediate_failure();
