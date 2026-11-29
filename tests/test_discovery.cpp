@@ -303,6 +303,31 @@ int main()
     test_advertise_result = ESP_OK;
     assert(radio_failure.discovery_.candidate == 100 && radio_failure.discovery_failed_);
 
+    // A rejected advertising stop has no completion callback: retain the candidate,
+    // retry radio handoff after the normal FAILED backoff, then complete that round.
+    test_preferences.clear();
+    TestController advertising_stop_failure;
+    esp32_ble_tracker::ESP32BLETracker advertising_stop_tracker;
+    prepare(advertising_stop_failure, advertising_stop_tracker);
+    advertising_stop_failure.discovery_.phase = DiscoveryPhase::RECOVERY;
+    advertising_stop_failure.discovery_.candidate = 149;
+    assert(advertising_stop_failure.save_discovery_());
+    test_stop_advertising_result = 1;
+    for (int step = 0; step < 1000 && !advertising_stop_failure.discovery_failed_; step++) {
+        test_now += 10;
+        advertising_stop_failure.loop();
+        advertising_stop_tracker.tick(advertising_stop_failure);
+    }
+    assert(advertising_stop_failure.discovery_failed_);
+    assert(advertising_stop_failure.discovery_.candidate == 149);
+    test_stop_advertising_result = ESP_OK;
+    for (int step = 0; step < 15000 && advertising_stop_failure.discovery_.candidate == 149; step++) {
+        test_now += 10;
+        advertising_stop_failure.loop();
+        advertising_stop_tracker.tick(advertising_stop_failure);
+    }
+    assert(advertising_stop_failure.discovery_.candidate == 150);
+
     // Async scan failures are cleanup callbacks, not completed listen windows.
     for (bool fail_start : {true, false}) {
         test_preferences.clear();

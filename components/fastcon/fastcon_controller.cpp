@@ -277,7 +277,16 @@ namespace esphome
 #endif
                 if (now - state_start_time_ >= duration)
                 {
-                    esp_ble_gap_stop_advertising();
+                    const esp_err_t err = esp_ble_gap_stop_advertising();
+                    if (err != ESP_OK)
+                    {
+#ifdef USE_FASTCON_DISCOVERY
+                        if (this->tracker_ != nullptr && !this->ready())
+                            this->discovery_failed_ = true;
+#endif
+                        ESP_LOGW(TAG, "Error stopping advertisement (err=%d): %s", err, esp_err_to_name(err));
+                        break;
+                    }
                     adv_state_ = AdvertiseState::GAP;
                     state_start_time_ = now;
                     ESP_LOGV(TAG, "Stopped advertising, entering gap period");
