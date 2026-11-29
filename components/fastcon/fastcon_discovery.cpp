@@ -349,7 +349,7 @@ namespace esphome
             // Recovery sends EXACTLY one advertisement per candidate, independent of
             // normal repeat_count. Factory retries use later nonblocking rounds.
             std::lock_guard<std::mutex> lock(this->queue_mutex_);
-            this->queue_.push_back(Command{target, data, 1});
+            this->queue_.push_back(Command{target, data, 1, {}, ++next_generation_});
         }
 
         void FastconController::send_discovery_round_()

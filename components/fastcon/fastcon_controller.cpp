@@ -35,8 +35,31 @@ namespace esphome
                 return;
             }
 
-            queue_.push_back(Command{light_id_, data, repeat_count_, std::move(on_sent)});
+            queue_.push_back(Command{light_id_, data, repeat_count_, std::move(on_sent), ++next_generation_});
             ESP_LOGV(TAG, "Command queued, queue size: %u", (unsigned) queue_.size());
+        }
+
+        void FastconController::retain_failed_command_(const Command &cmd)
+        {
+            // Remove the failed attempt's provisional repeat, but never a newer write.
+            queue_.erase(std::remove_if(queue_.begin(), queue_.end(),
+                                        [&](const Command &c) { return c.generation == cmd.generation; }),
+                         queue_.end());
+            // Exact-target supersession is intentional: a newer single does not replace a failed group (both send, group first); a newer group supersedes an in-flight single via active_command_superseded_.
+            if (std::any_of(queue_.begin(), queue_.end(),
+                            [&](const Command &c) { return c.light_id == cmd.light_id; }))
+            {
+                ESP_LOGW(TAG, "Dropping failed command for light %u superseded by a newer command", (unsigned) cmd.light_id);
+                return;
+            }
+            if (queue_.size() >= max_queue_size_)
+            {
+                // Everything queued is newer; drop this failed front command rather than evicting a newer write.
+                ESP_LOGW(TAG, "Command queue full (size=%u), dropping failed command for light %u",
+                         (unsigned) queue_.size(), (unsigned) cmd.light_id);
+                return;
+            }
+            queue_.push_front(cmd);
         }
 
         void FastconController::clear_queue()
@@ -93,6 +116,15 @@ namespace esphome
 #endif
                     ESP_LOGW(TAG, "Bluetooth controller failed to start advertising (status %d)",
                              (int) param->adv_start_cmpl.status);
+                    if (this->active_command_pending_)
+                    {
+                        std::lock_guard<std::mutex> lock(queue_mutex_);
+                        if (this->active_command_superseded_)
+                            ESP_LOGW(TAG, "Dropping failed command superseded by a group command");
+                        else
+                            this->retain_failed_command_(this->active_command_);
+                        this->adv_state_ = AdvertiseState::IDLE;
+                    }
                 }
                 else
                 {
@@ -101,6 +133,7 @@ namespace esphome
                     ESP_LOGV(TAG, "Bluetooth controller confirmed advertising started");
                 }
                 this->active_on_sent_ = {};
+                this->active_command_pending_ = false;
                 break;
             case ESP_GAP_BLE_ADV_STOP_COMPLETE_EVT:
                 if (param->adv_stop_cmpl.status != ESP_BT_STATUS_SUCCESS)
@@ -248,6 +281,9 @@ namespace esphome
                     return;
                 }
 
+                this->active_command_ = cmd;
+                this->active_command_pending_ = true;
+                this->active_command_superseded_ = false;
                 this->active_on_sent_ = cmd.on_sent;
                 err = esp_ble_gap_start_advertising(&adv_params);
                 if (err != ESP_OK)
@@ -257,6 +293,8 @@ namespace esphome
                         this->discovery_failed_ = true;
 #endif
                     this->active_on_sent_ = {};
+                    this->active_command_pending_ = false;
+                    this->retain_failed_command_(cmd);
                     ESP_LOGW(TAG, "Error starting advertisement (err=%d): %s", err, esp_err_to_name(err));
                     return;
                 }
@@ -452,6 +490,10 @@ namespace esphome
         void FastconController::drop_queued_(const std::vector<uint8_t> &light_ids, std::initializer_list<uint32_t> keys)
         {
             std::lock_guard<std::mutex> lock(queue_mutex_);
+            if (active_command_pending_ &&
+                (std::find(keys.begin(), keys.end(), active_command_.light_id) != keys.end() ||
+                 std::find(light_ids.begin(), light_ids.end(), active_command_.light_id) != light_ids.end()))
+                active_command_superseded_ = true;
             queue_.erase(std::remove_if(queue_.begin(), queue_.end(),
                                         [&](const Command &c)
                                         {

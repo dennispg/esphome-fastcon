@@ -23,11 +23,13 @@ struct esp_ble_gap_cb_param_t {
 };
 inline std::vector<std::vector<uint8_t>> test_advertisements;
 inline int test_advertise_result = ESP_OK;
+inline int test_start_advertise_result = ESP_OK;
+inline unsigned test_start_advertise_calls = 0;
 inline int test_stop_advertising_result = ESP_OK;
 inline const char *esp_err_to_name(int) { return "test error"; }
 inline int esp_ble_gap_config_adv_data_raw(uint8_t *data, uint8_t length) {
     test_advertisements.emplace_back(data, data + length);
     return test_advertise_result;
 }
-inline int esp_ble_gap_start_advertising(esp_ble_adv_params_t *) { return test_advertise_result; }
+inline int esp_ble_gap_start_advertising(esp_ble_adv_params_t *) { ++test_start_advertise_calls; return test_start_advertise_result != ESP_OK ? test_start_advertise_result : test_advertise_result; }
 inline int esp_ble_gap_stop_advertising() { return test_stop_advertising_result; }

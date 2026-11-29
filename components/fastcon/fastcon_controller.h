@@ -197,8 +197,14 @@ namespace esphome
                 std::vector<uint8_t> data;
                 uint8_t sends_left;
                 std::function<void()> on_sent{};
+                uint64_t generation{0};
             };
 
+            void retain_failed_command_(const Command &cmd); // queue_mutex_ held
+            uint64_t next_generation_{0};
+            Command active_command_{};
+            bool active_command_pending_{false};
+            bool active_command_superseded_{false};
             std::function<void()> active_on_sent_;
 
             std::deque<Command> queue_;

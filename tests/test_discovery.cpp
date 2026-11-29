@@ -322,8 +322,144 @@ static void test_replaced_repeats_and_single_light()
     assert(frames[0][1] == 1 && frames[0][2] == 0);
 }
 
+static void test_start_failure_retry()
+{
+    for (int repeat : {1, 2})
+    {
+        TestController controller;
+        controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+        controller.set_repeat_count(repeat);
+        int sent = 0;
+        controller.queueCommand(1, controller.single_control(1, {0xff}), [&] { ++sent; });
+        test_start_advertise_result = 1;
+        controller.loop();
+        test_start_advertise_result = ESP_OK;
+        assert(controller.queue_.size() == 1 && controller.queue_.front().sends_left == repeat);
+        const auto frames = drain_controls(controller);
+        assert(frames.size() == static_cast<size_t>(repeat) && sent == repeat);
+    }
+}
+
+static void test_async_start_failure_retry()
+{
+    TestController controller;
+    controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    int sent = 0;
+    controller.queueCommand(1, controller.single_control(1, {0xff}), [&] { ++sent; });
+    controller.loop();
+    esp_ble_gap_cb_param_t failed{};
+    failed.adv_start_cmpl.status = 1;
+    controller.gap_event_handler(ESP_GAP_BLE_ADV_START_COMPLETE_EVT, &failed);
+    assert(sent == 0 && controller.queue_.size() == 1);
+    const auto frames = drain_controls(controller);
+    assert(frames.size() == 1 && sent == 1);
+}
+
+static void test_failed_inflight_newer_wins()
+{
+    TestController controller;
+    controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    int old_sent = 0, new_sent = 0;
+    controller.queueCommand(1, controller.single_control(1, {0xff}), [&] { ++old_sent; });
+    controller.loop();
+    controller.queueCommand(1, controller.single_control(1, {0x00}), [&] { ++new_sent; });
+    esp_ble_gap_cb_param_t failed{};
+    failed.adv_start_cmpl.status = 1;
+    controller.gap_event_handler(ESP_GAP_BLE_ADV_START_COMPLETE_EVT, &failed);
+    const auto frames = drain_controls(controller);
+    assert(frames.size() == 1 && frames[0][2] == 0 && old_sent == 0 && new_sent == 1);
+}
+
+static void test_async_repeat_and_group_supersession()
+{
+    TestController controller;
+    controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    controller.set_repeat_count(2);
+    int sent = 0;
+    controller.queueCommand(1, controller.single_control(1, {0xff}), [&] { ++sent; });
+    controller.loop();
+    esp_ble_gap_cb_param_t failed{};
+    failed.adv_start_cmpl.status = 1;
+    controller.gap_event_handler(ESP_GAP_BLE_ADV_START_COMPLETE_EVT, &failed);
+    assert(controller.queue_.size() == 1 && controller.queue_.front().sends_left == 2);
+    auto frames = drain_controls(controller);
+    assert(frames.size() == 2 && sent == 2);
+
+    controller.queueCommand(1, controller.single_control(1, {0xff}), [&] { ++sent; });
+    controller.loop();
+    controller.send_group(0, {0x00}, {1});
+    controller.gap_event_handler(ESP_GAP_BLE_ADV_START_COMPLETE_EVT, &failed);
+    frames = drain_controls(controller);
+    assert(frames.size() == 2 && frames[0][3] == 0 && frames[0][4] == 0 && sent == 2);
+}
+
+static void test_failed_command_capacity()
+{
+    TestController controller;
+    controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    controller.set_max_queue_size(3);
+    controller.queueCommand(1, controller.single_control(1, {0xff}));
+    controller.loop();
+    controller.queueCommand(2, controller.single_control(2, {0xff}));
+    controller.queueCommand(3, controller.single_control(3, {0xff}));
+    controller.queueCommand(4, controller.single_control(4, {0xff}));
+    assert(controller.queue_.size() == 3);
+    esp_ble_gap_cb_param_t failed{};
+    failed.adv_start_cmpl.status = 1;
+    controller.gap_event_handler(ESP_GAP_BLE_ADV_START_COMPLETE_EVT, &failed);
+    assert(controller.queue_.size() == 3);
+    assert(controller.queue_[0].light_id == 2 && controller.queue_[1].light_id == 3 &&
+           controller.queue_[2].light_id == 4);
+}
+
+static void test_failed_group_newer_member_single()
+{
+    TestController controller;
+    controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    controller.send_group(1, {0xff}, {2, 3});
+    controller.loop();
+    esp_ble_gap_cb_param_t failed{};
+    failed.adv_start_cmpl.status = 1;
+    // A newer single to a group member does not supersede a failed in-flight group (the group
+    // still applies to the other members): the group is retained ahead of it and both send in
+    // chronological order.
+    controller.queueCommand(2, controller.single_control(2, {0x80}));
+    controller.gap_event_handler(ESP_GAP_BLE_ADV_START_COMPLETE_EVT, &failed);
+    assert(controller.queue_.size() == 2 && controller.queue_[0].light_id != 2 &&
+           controller.queue_[1].light_id == 2);
+    const auto frames = drain_controls(controller);
+    assert(frames.size() == 2 && frames[0][3] == 1 && frames[0][4] == 0xff &&
+           frames[1][1] == 2 && frames[1][2] == 0x80);
+}
+
+static void test_scan_defers_control()
+{
+    TestController controller;
+    esp32_ble_tracker::ESP32BLETracker tracker;
+    controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    controller.tracker_ = &tracker;
+    controller.discovery_.phase = DiscoveryPhase::DONE;
+    // The deferral guard reads discovery_io_ directly; scanner transitions are covered by the scanner tests.
+    controller.discovery_io_ = TestController::DiscoveryIO::SCAN;
+    controller.queueCommand(1, controller.single_control(1, {0xff}));
+    const auto calls = test_start_advertise_calls;
+    controller.loop();
+    assert(test_start_advertise_calls == calls && controller.queue_.size() == 1);
+    controller.discovery_io_ = TestController::DiscoveryIO::REST;
+    controller.discovery_io_started_ = test_now;
+    const auto frames = drain_controls(controller);
+    assert(frames.size() == 1);
+}
+
 int main()
 {
+    test_start_failure_retry();
+    test_async_start_failure_retry();
+    test_failed_inflight_newer_wins();
+    test_async_repeat_and_group_supersession();
+    test_failed_command_capacity();
+    test_failed_group_newer_member_single();
+    test_scan_defers_control();
     test_group_replacement_order();
     test_numbered_group_replacement_order();
     test_replaced_repeats_and_single_light();
