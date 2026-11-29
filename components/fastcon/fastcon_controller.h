@@ -157,6 +157,7 @@ namespace esphome
             std::array<bool, 16> factory_seen_{};
             std::array<bool, 16> probe_next_{}; // alternate per pending identity
             std::array<bool, 16> restored_pending_{};
+            std::array<bool, 16> slot_conflict_warned_{};
             std::array<bool, 16> repair_seen_{};
             std::array<uint8_t, 16> repair_attempts_{};
             bool scan_started_{false};

@@ -91,8 +91,64 @@ static void prepare(TestController &controller, esp32_ble_tracker::ESP32BLETrack
     controller.setup();
 }
 
+static void test_restored_slot_conflicts_with_explicit_light()
+{
+    test_preferences.clear();
+    TestController first;
+    esp32_ble_tracker::ESP32BLETracker first_tracker;
+    FastconLight first_slot(0);
+    first_slot.set_slot(1);
+    first_slot.set_controller(&first);
+    first.register_light(&first_slot);
+    prepare(first, first_tracker, 1);
+    const auto key = first.mesh_key_;
+    const std::vector<uint8_t> factory{0x4e, 1, 2, 3, 0xe8, 0x70, 0x72, 0xf2, 0xe7, 0x70,
+                                       0x2a, 0xa8, DEFAULT_ENCRYPT_KEY[0], DEFAULT_ENCRYPT_KEY[1],
+                                       DEFAULT_ENCRYPT_KEY[2], DEFAULT_ENCRYPT_KEY[3]};
+    round(first, first_tracker, factory);
+    round(first, first_tracker, heartbeat(key, 1));
+    assert(first.ready() && first_slot.get_light_id() == 1);
+    auto pref = global_preferences->make_preference<DiscoveryRecord>(1, true);
+    DiscoveryRecord before{};
+    assert(pref.load(&before) && before.key == key && before.bulbs[0].claimed && before.bulbs[0].light_id == 1);
+
+    TestController second;
+    esp32_ble_tracker::ESP32BLETracker second_tracker;
+    FastconLight second_slot(0), explicit_light(1);
+    second_slot.set_slot(1);
+    second_slot.set_controller(&second);
+    explicit_light.set_controller(&second);
+    second.register_light(&second_slot);
+    second.register_light(&explicit_light);
+    prepare(second, second_tracker, 1);
+    assert(second.ready() && explicit_light.get_light_id() == 1);
+    assert(second_slot.get_light_id() == 0 && second_slot.warning);
+    DiscoveryRecord during{};
+    assert(pref.load(&during) && during.key == before.key && during.count == before.count &&
+           during.bulbs[0].claimed == before.bulbs[0].claimed &&
+           during.bulbs[0].light_id == before.bulbs[0].light_id && during.bulbs[0].did == before.bulbs[0].did);
+    light::LightState slot_state;
+    second_slot.setup_state(&slot_state);
+    second_slot.write_state(&slot_state);
+    slot_state.current_values.state = true;
+    slot_state.remote_values = slot_state.current_values;
+    second_slot.write_state(&slot_state);
+    assert(second.is_queue_empty());
+
+    TestController third;
+    esp32_ble_tracker::ESP32BLETracker third_tracker;
+    FastconLight third_slot(0);
+    third_slot.set_slot(1);
+    third_slot.set_controller(&third);
+    third.register_light(&third_slot);
+    prepare(third, third_tracker, 1);
+    assert(third.ready() && third.mesh_key_ == key && third_slot.get_light_id() == 1 && !third_slot.warning);
+}
+
 int main()
 {
+    test_restored_slot_conflicts_with_explicit_light();
+    test_advertisements.clear();
     test_preferences.clear();
     TestController waiting;
     esp32_ble_tracker::ESP32BLETracker waiting_tracker;

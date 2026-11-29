@@ -155,7 +155,23 @@ namespace esphome
                 uint8_t id = 0;
                 const uint8_t index = light->get_slot() - 1;
                 if (index < this->discovery_.count && this->discovery_.bulbs[index].claimed)
+                {
                     id = this->discovery_.bulbs[index].light_id;
+                    for (auto *other : this->lights_)
+                    {
+                        if (id != 0 && other->get_slot() == 0 && other->get_light_id() == id)
+                        {
+                            if (!this->slot_conflict_warned_[index])
+                            {
+                                ESP_LOGW(TAG, "Discovery slot %u: saved light_id %u is reserved by an explicit light; slot remains unbound",
+                                         (unsigned) light->get_slot(), (unsigned) id);
+                                this->slot_conflict_warned_[index] = true;
+                            }
+                            id = 0;
+                            break;
+                        }
+                    }
+                }
                 light->bind_slot(id);
             }
         }
