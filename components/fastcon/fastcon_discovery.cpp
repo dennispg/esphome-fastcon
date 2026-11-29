@@ -214,6 +214,8 @@ namespace esphome
         {
             if (this->tracker_ == nullptr)
                 return this->parse_state_device_(device);
+            if (this->is_self_device_(device))
+                return false;
             if (((this->discovery_io_ != DiscoveryIO::SCAN && this->discovery_io_ != DiscoveryIO::STOPPING) &&
                  this->discovery_.phase != DiscoveryPhase::DONE) ||
                 this->discovery_failed_ || this->restart_discovery_)

@@ -6,6 +6,9 @@
 #include "fastcon_controller.h"
 #include "fastcon_light.h"
 #include "protocol.h"
+#if defined(USE_FASTCON_DISCOVERY) || defined(USE_ESP32_BLE_TRACKER)
+#include <esp_bt_device.h>
+#endif
 
 namespace esphome
 {
@@ -14,9 +17,22 @@ namespace esphome
         static const char *const TAG = "fastcon.controller";
 
 #if defined(USE_FASTCON_DISCOVERY) || defined(USE_ESP32_BLE_TRACKER)
+        bool FastconController::is_self_device_(const esp32_ble_tracker::ESPBTDevice &device)
+        {
+            // ESPHome advertises with the public Bluetooth address. Ignore a
+            // looped-back controller advertisement, not a bulb observation.
+            const uint8_t *mac = esp_bt_dev_get_address();
+            if (mac == nullptr)
+                return false;
+            uint64_t address = 0;
+            for (size_t i = 0; i < 6; i++)
+                address = (address << 8) | mac[i];
+            return device.address_uint64() == address;
+        }
+
         bool FastconController::parse_state_device_(const esp32_ble_tracker::ESPBTDevice &device)
         {
-            if (!this->ready())
+            if (!this->ready() || this->is_self_device_(device))
                 return false;
             bool handled = false;
             for (const auto &manufacturer : device.get_manufacturer_datas())

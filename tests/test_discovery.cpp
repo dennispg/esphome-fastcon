@@ -639,11 +639,55 @@ static void test_fresh_done_keeps_passive_telemetry()
     assert(test_advertisements.size() == ads_before);
 }
 
+static void test_on_air_state()
+{
+    TestController controller;
+    esp32_ble_tracker::ESP32BLETracker tracker;
+    FastconLight bulb(0);
+    light::LightState state;
+    state.output = &bulb;
+    bulb.setup_state(&state);
+    bulb.set_controller(&controller);
+    bulb.set_slot(1);
+    bulb.bind_slot(2);
+    controller.register_light(&bulb);
+    controller.set_discovery(&tracker, 4, 30);
+    controller.tracker_ = &tracker;
+    controller.mesh_key_ = {0x31, 0x32, 0x33, 0x34};
+    controller.discovery_.phase = DiscoveryPhase::DONE;
+    const auto frame = encode_discovery_command(5, 1, {0x22, 2, 0xff, 0, 0, 0, 0, 0}, controller.mesh_key_, controller.mesh_key_[3]);
+    esp32_ble_tracker::ESPBTDevice device;
+    device.mac = 0x112233445566;
+    device.manufacturers.push_back({{0xfff0}, frame});
+    assert(controller.parse_device(device));
+    assert(state.current_values.is_on() && state.current_values.get_brightness() == 1.0f);
+    bulb.write_state(&state);
+    assert(controller.is_queue_empty());
+    device.manufacturers[0].data = encode_discovery_command(5, 2, {0x22, 2, 0xbf, 0, 0, 0, 0, 0}, controller.mesh_key_, controller.mesh_key_[3]);
+    assert(controller.parse_device(device));
+    assert(state.current_values.get_brightness() < 1.0f);
+    bulb.write_state(&state);
+    assert(controller.is_queue_empty());
+    const auto brightness = state.current_values.get_brightness();
+    for (size_t offset : {size_t(0), size_t(3), size_t(23)}) {
+        device.manufacturers[0].data = frame;
+        device.manufacturers[0].data[offset] ^= 1;
+        assert(!controller.parse_device(device));
+        assert(state.current_values.get_brightness() == brightness);
+    }
+    device.manufacturers[0].data = frame;
+    device.mac = 0xaabbccddeeff;
+    assert(!controller.parse_device(device));
+    assert(state.current_values.get_brightness() == brightness);
+    assert(controller.is_queue_empty());
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1) {
         const std::string which(argv[1]);
-        if (which == "fresh-telemetry") test_fresh_done_keeps_passive_telemetry();
+        if (which == "on-air") test_on_air_state();
+        else if (which == "fresh-telemetry") test_fresh_done_keeps_passive_telemetry();
         else if (which == "telemetry") test_telemetry_scan_defers_to_inflight_control();
         else if (which == "failed") test_stop_failed_completion();
         else if (which == "missing") test_stop_missing_completion();
@@ -652,6 +696,7 @@ int main(int argc, char **argv)
         else return 2;
         return 0;
     }
+    test_on_air_state();
     test_fresh_done_keeps_passive_telemetry();
     test_telemetry_scan_defers_to_inflight_control();
     test_stop_failed_completion();

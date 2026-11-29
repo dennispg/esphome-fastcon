@@ -73,8 +73,51 @@ static void test_state_receive_not_ready_gate()
 }
 #endif
 
-int main()
+static void test_explicit_on_air_state()
 {
+    FastconController controller;
+    const std::array<uint8_t, 4> key{0x31, 0x32, 0x33, 0x34};
+    controller.set_mesh_key(key);
+    FastconLight bulb(2);
+    light::LightState state;
+    state.output = &bulb;
+    bulb.setup_state(&state);
+    bulb.set_controller(&controller);
+    controller.register_light(&bulb);
+    esp32_ble_tracker::ESPBTDevice device;
+    device.mac = 0x112233445566;
+    device.manufacturers.push_back({{0xfff0}, encode_discovery_command(5, 1, {0x22, 2, 0xff}, key, key[3])});
+    assert(controller.parse_device(device));
+    assert(state.current_values.is_on() && state.current_values.get_brightness() == 1.0f);
+    bulb.write_state(&state);
+    assert(controller.is_queue_empty());
+    device.manufacturers[0].data = encode_discovery_command(5, 2, {0x22, 2, 0xbf}, key, key[3]);
+    assert(controller.parse_device(device));
+    assert(state.current_values.get_brightness() < 1.0f);
+    bulb.write_state(&state);
+    assert(controller.is_queue_empty());
+    const auto brightness = state.current_values.get_brightness();
+    for (size_t offset : {size_t(0), size_t(3), size_t(23)}) {
+        device.manufacturers[0].data[offset] ^= 1;
+        assert(!controller.parse_device(device));
+        assert(state.current_values.get_brightness() == brightness);
+        device.manufacturers[0].data[offset] ^= 1;
+    }
+    device.mac = 0xaabbccddeeff;
+    device.manufacturers[0].data = encode_discovery_command(5, 3, {0x22, 2, 0xff}, key, key[3]);
+    assert(!controller.parse_device(device));
+    assert(state.current_values.get_brightness() == brightness);
+    assert(controller.is_queue_empty());
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 1) {
+        if (std::string(argv[1]) != "on-air") return 2;
+        test_explicit_on_air_state();
+        return 0;
+    }
+    test_explicit_on_air_state();
     test_explicit_tracker_adopts_state_without_writeback();
 #ifdef USE_FASTCON_DISCOVERY
     test_state_receive_not_ready_gate();

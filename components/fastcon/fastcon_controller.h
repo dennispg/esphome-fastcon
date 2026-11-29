@@ -144,6 +144,7 @@ namespace esphome
         protected:
 #if defined(USE_FASTCON_DISCOVERY) || defined(USE_ESP32_BLE_TRACKER)
             bool parse_state_device_(const esp32_ble_tracker::ESPBTDevice &device);
+            bool is_self_device_(const esp32_ble_tracker::ESPBTDevice &device);
 #endif
             uint32_t preference_key_{0};
             ESPPreferenceObject preference_;

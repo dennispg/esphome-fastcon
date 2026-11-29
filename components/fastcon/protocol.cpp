@@ -79,15 +79,43 @@ namespace esphome
             return true;
         }
 
-        bool decode_heartbeat_state(const std::vector<uint8_t> &frame, const std::array<uint8_t, 4> &key,
-                                    uint8_t &light_id, uint8_t &state)
+        // Whitening starts 15 bytes before the advertised tail. It is an XOR
+        // keystream, so applying it again with the same seed reverses it.
+        static bool heartbeat_body(const std::vector<uint8_t> &frame, std::vector<uint8_t> &body)
         {
+            if (frame.size() == 24)
+            {
+                std::vector<uint8_t> rf(15, 0);
+                rf.insert(rf.end(), frame.begin(), frame.end());
+                WhiteningContext context;
+                whitening_init(0x25, context);
+                whitening_encode(rf, context);
+                const std::array<uint8_t, 3> magic{0x71, 0x0f, 0x55};
+                for (size_t i = 0; i < 3; i++)
+                    if (rf[15 + i] != reverse_8(magic[i]) ||
+                        rf[18 + i] != reverse_8(DEFAULT_BLE_FASTCON_ADDRESS[2 - i]))
+                        return false;
+                body.assign(rf.begin() + 21, rf.begin() + 37);
+                const std::vector<uint8_t> address(DEFAULT_BLE_FASTCON_ADDRESS.begin(), DEFAULT_BLE_FASTCON_ADDRESS.end());
+                const uint16_t crc = crc16(address, body);
+                return rf[37] == (crc & 0xff) && rf[38] == (crc >> 8);
+            }
             const size_t offset = frame.size() == 18 && frame[0] == 0xf0 && frame[1] == 0xff ? 2 : 0;
             if (frame.size() != offset + 16)
                 return false;
+            body.assign(frame.begin() + offset, frame.end());
+            return true;
+        }
+
+        bool decode_heartbeat_state(const std::vector<uint8_t> &frame, const std::array<uint8_t, 4> &key,
+                                    uint8_t &light_id, uint8_t &state)
+        {
+            std::vector<uint8_t> encoded;
+            if (!heartbeat_body(frame, encoded))
+                return false;
             std::array<uint8_t, 16> body{};
             for (size_t i = 0; i < body.size(); i++)
-                body[i] = frame[offset + i] ^ (i < 4 ? DEFAULT_ENCRYPT_KEY[i] : key[(i - 4) & 3]);
+                body[i] = encoded[i] ^ (i < 4 ? DEFAULT_ENCRYPT_KEY[i] : key[(i - 4) & 3]);
             const uint8_t type = (body[0] >> 4) & 7;
             if ((type != 3 && type != 5) || (body[0] & 0x0f) != 0 ||
                 (body[4] != 0x22 && (body[4] & 0x0f) != 4) || body[5] == 0 ||
@@ -108,12 +136,12 @@ namespace esphome
 
         bool decode_heartbeat(const std::vector<uint8_t> &frame, const std::array<uint8_t, 4> &key, uint8_t &light_id)
         {
-            const size_t offset = frame.size() == 18 && frame[0] == 0xf0 && frame[1] == 0xff ? 2 : 0;
-            if (frame.size() != offset + 16)
+            std::vector<uint8_t> encoded;
+            if (!heartbeat_body(frame, encoded))
                 return false;
             std::array<uint8_t, 16> body{};
             for (size_t i = 0; i < body.size(); i++)
-                body[i] = frame[offset + i] ^ (i < 4 ? DEFAULT_ENCRYPT_KEY[i] : key[(i - 4) & 3]);
+                body[i] = encoded[i] ^ (i < 4 ? DEFAULT_ENCRYPT_KEY[i] : key[(i - 4) & 3]);
             const uint8_t type = (body[0] >> 4) & 7;
             // Both heartbeat type variants occur in community decoders. Never accept
             // a relayed control command (payload opcode 2/3) as proof of a bulb.
