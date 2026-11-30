@@ -448,6 +448,8 @@ The foundational protocol reverse engineering work was done by [Mooody](https://
 
 The group control, set-group and built-in effect frame formats were decoded by [leon101noel](https://github.com/leon101noel), and the group format was independently confirmed by [oriolfda](https://github.com/oriolfda/esphome-fastcon).
 
+The pairing frames the Home Assistant integration uses (scan, identity, assign and heartbeat) were worked out by [clsferguson](https://github.com/clsferguson) in #26. Two captured packets published in [tofuweasel](https://github.com/tofuweasel/esphome-fastcon)'s fork confirmed the identity and heartbeat layouts, and serve as the integration's test vectors.
+
 ### Contributors
 
 Thank you to everyone who kept this project going with pull requests, forks and bug reports:
