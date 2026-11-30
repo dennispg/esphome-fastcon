@@ -1,0 +1,206 @@
+"""Importing the lights and groups a bridge's own YAML declares."""
+
+from __future__ import annotations
+
+import voluptuous as vol
+from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.data_entry_flow import FlowResultType
+
+from custom_components.fastcon.bridge import parse_described
+from custom_components.fastcon.const import (
+    CONF_EFFECTS,
+    CONF_GROUP_ID,
+    CONF_KIND,
+    CONF_LIGHT_ID,
+    CONF_MEMBERS,
+    KIND_CCT,
+    KIND_RGB,
+    KIND_RGB_CCT,
+    KIND_RGB_WHITE,
+    KIND_WHITE,
+)
+
+from .conftest import BRIDGE, light_subentry, setup_mesh
+
+# What the firmware reports for tests/test-bridge-lights.yaml
+REPORT = [
+    {"type": "light", "name": "Light 1", "light_id": "1", "rgb": "1", "white": "1", "color_temperature": "1"},
+    {"type": "light", "name": "Light 2", "light_id": "2", "rgb": "1", "white": "1", "color_temperature": "0"},
+    {"type": "light", "name": "light_3", "light_id": "3", "rgb": "0", "white": "1", "color_temperature": "1"},
+    {"type": "group", "name": "Room", "group_id": "1", "members": "1,2", "rgb": "1", "white": "1", "color_temperature": "1"},
+    {"type": "effect", "group_id": "1", "name": "Red Flash", "mode": "flash", "speed": "60", "steps": "0200"},
+    {"type": "effect", "group_id": "1", "name": "Rainbow Fade", "mode": "fade", "speed": "50", "steps": "020604050103"},
+    {"type": "group", "name": "All Lights", "group_id": "0", "members": "", "rgb": "1", "white": "1", "color_temperature": "1"},
+    {"type": "done", "lights": "3", "groups": "2"},
+]  # fmt: skip
+
+
+def register_describe(hass: HomeAssistant, report: list[dict] | None) -> None:
+    """Register a fastcon_describe action that answers with report (None: never)."""
+
+    async def describe(call: ServiceCall) -> None:
+        # Someone else's answer, which must be ignored
+        hass.bus.async_fire(
+            "esphome.fastcon_config",
+            {"request": "0", "type": "light", "name": "Stray", "light_id": "99"},
+        )
+        for event in report or []:
+            hass.bus.async_fire(
+                "esphome.fastcon_config",
+                {"device_id": "abc", "request": str(call.data["request"]), **event},
+            )
+
+    hass.services.async_register(
+        "esphome",
+        f"{BRIDGE}_fastcon_describe",
+        describe,
+        vol.Schema({vol.Required("request"): int}),
+    )
+
+
+async def start_import(hass: HomeAssistant, entry) -> dict:
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.MENU
+    return await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "import"}
+    )
+
+
+async def test_import_adds_what_the_bridge_declares(
+    hass: HomeAssistant, bridge
+) -> None:
+    register_describe(hass, REPORT)
+    # Light 2 is in Home Assistant already, and stays as it is
+    entry = await setup_mesh(hass, light_subentry(2, KIND_RGB, title="Mine"))
+
+    result = await start_import(hass, entry)
+    assert result["type"] is FlowResultType.FORM
+    options = result["data_schema"].schema["import"].config["options"]
+    assert [option["value"] for option in options] == ["1", "3", "group_1", "group_0"]
+    assert options[0]["label"] == "Light 1 (light 1)"
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"import": ["1", "3", "group_1", "group_0"]}
+    )
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+
+    by_id = {subentry.unique_id: subentry for subentry in entry.subentries.values()}
+    assert set(by_id) == {"1", "2", "3", "group_1", "group_0"}
+    assert by_id["1"].title == "Light 1"
+    assert by_id["1"].data == {CONF_LIGHT_ID: 1, CONF_KIND: KIND_RGB_CCT}
+    assert by_id["2"].title == "Mine"
+    assert by_id["3"].data == {CONF_LIGHT_ID: 3, CONF_KIND: KIND_CCT}
+    assert by_id["group_1"].data == {
+        CONF_GROUP_ID: 1,
+        CONF_KIND: KIND_RGB_CCT,
+        CONF_MEMBERS: [1, 2],
+        CONF_EFFECTS: [
+            {"name": "Red Flash", "mode": "flash", "speed": 60, "steps": [2, 0]},
+            {
+                "name": "Rainbow Fade",
+                "mode": "fade",
+                "speed": 50,
+                "steps": [2, 6, 4, 5, 1, 3],
+            },
+        ],
+    }
+
+    assert hass.states.get("light.light_1") is not None
+    assert hass.states.get("light.room").attributes["effect_list"] == [
+        "off",
+        "Red Flash",
+        "Rainbow Fade",
+    ]
+    assert hass.states.get("light.all_lights") is not None
+
+
+async def test_import_only_adds_what_is_picked(hass: HomeAssistant, bridge) -> None:
+    register_describe(hass, REPORT)
+    entry = await setup_mesh(hass)
+
+    result = await start_import(hass, entry)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"import": ["3"]}
+    )
+    await hass.async_block_till_done()
+    assert [subentry.unique_id for subentry in entry.subentries.values()] == ["3"]
+
+
+async def test_import_with_nothing_new(hass: HomeAssistant, bridge) -> None:
+    register_describe(hass, [REPORT[1], REPORT[-1]])
+    entry = await setup_mesh(hass, light_subentry(2))
+
+    result = await start_import(hass, entry)
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "nothing_to_import"
+
+
+async def test_import_from_a_bridge_without_the_action(
+    hass: HomeAssistant, bridge
+) -> None:
+    entry = await setup_mesh(hass)
+    result = await start_import(hass, entry)
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "describe_unsupported"
+
+
+async def test_import_from_a_bridge_that_does_not_answer(
+    hass: HomeAssistant, bridge, monkeypatch
+) -> None:
+    register_describe(hass, None)
+    entry = await setup_mesh(hass)
+
+    # Don't wait the full ten seconds
+    original = entry.runtime_data.async_describe
+    monkeypatch.setattr(
+        entry.runtime_data, "async_describe", lambda: original(timeout=0.01)
+    )
+    result = await start_import(hass, entry)
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "describe_timeout"
+
+
+def test_bulb_types_from_the_supports_options() -> None:
+    def kind(rgb: str, white: str, color_temperature: str) -> str:
+        described = parse_described(
+            [
+                {
+                    "type": "light",
+                    "name": "L",
+                    "light_id": "1",
+                    "rgb": rgb,
+                    "white": white,
+                    "color_temperature": color_temperature,
+                }
+            ]
+        )
+        return described.lights[0][1][CONF_KIND]
+
+    assert kind("1", "1", "1") == KIND_RGB_CCT
+    assert kind("1", "1", "0") == KIND_RGB_WHITE
+    assert kind("1", "0", "1") == KIND_RGB
+    assert kind("1", "0", "0") == KIND_RGB
+    assert kind("0", "1", "1") == KIND_CCT
+    assert kind("0", "1", "0") == KIND_WHITE
+    assert kind("0", "0", "0") == KIND_WHITE
+
+
+def test_a_garbled_report_is_read_as_far_as_it_goes() -> None:
+    described = parse_described(
+        [
+            {"type": "light", "name": "No id"},
+            {"type": "light", "name": "", "light_id": "4"},
+            {"type": "group", "name": "G", "group_id": "2", "members": "4,x"},
+            {"type": "group", "name": "H", "group_id": "3", "members": "4"},
+            {"type": "effect", "group_id": "3", "name": "Same", "mode": "fade", "speed": "50", "steps": "02"},
+            {"type": "effect", "group_id": "3", "name": "Same", "mode": "fade", "speed": "50", "steps": "04"},
+            {"type": "effect", "group_id": "3", "name": "Bad", "mode": "fade", "speed": "50", "steps": "zz"},
+            {"type": "unknown"},
+        ]
+    )  # fmt: skip
+    assert described.lights == [("Light 4", {CONF_LIGHT_ID: 4, CONF_KIND: KIND_WHITE})]
+    assert [title for title, _ in described.groups] == ["H"]
+    assert described.groups[0][1][CONF_EFFECTS] == [
+        {"name": "Same", "mode": "fade", "speed": 50, "steps": [2]}
+    ]

@@ -29,3 +29,6 @@ KINDS = [KIND_RGB_CCT, KIND_RGB_WHITE, KIND_RGB, KIND_CCT, KIND_WHITE]
 # The ESPHome integration exposes a device's actions as esphome.<device>_<action>
 ESPHOME_DOMAIN = "esphome"
 SEND_RAW_SUFFIX = "_fastcon_send_raw"
+DESCRIBE_SUFFIX = "_fastcon_describe"
+# How a device answers fastcon_describe: one event per light, group and effect
+CONFIG_EVENT = "esphome.fastcon_config"

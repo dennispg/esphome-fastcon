@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import MappingProxyType
 from typing import Any
 
 import voluptuous as vol
@@ -9,11 +10,14 @@ from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
+    ConfigSubentry,
     ConfigSubentryFlow,
+    OptionsFlow,
     SubentryFlowResult,
 )
 from homeassistant.const import CONF_NAME
 from homeassistant.core import callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.selector import (
     NumberSelector,
     NumberSelectorConfig,
@@ -44,6 +48,9 @@ from .const import (
 from .effects import EXAMPLE_EFFECTS, describe_effects, normalize_effects
 from .protocol import parse_mesh_key
 
+# The import form's one field: which of the bridge's lights and groups to add
+CONF_IMPORT = "import"
+
 
 def group_unique_id(group_id: int) -> str:
     """A group's unique id among a mesh's subentries (a light's is its light id)."""
@@ -61,6 +68,11 @@ class FastconConfigFlow(ConfigFlow, domain=DOMAIN):
         cls, config_entry: ConfigEntry
     ) -> dict[str, type[ConfigSubentryFlow]]:
         return {SUBENTRY_LIGHT: LightSubentryFlow, SUBENTRY_GROUP: GroupSubentryFlow}
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        return FastconOptionsFlow()
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -122,6 +134,91 @@ class FastconConfigFlow(ConfigFlow, domain=DOMAIN):
 
 def _title(data: dict[str, Any]) -> str:
     return f"FastCon ({data[CONF_BRIDGE]})"
+
+
+class FastconOptionsFlow(OptionsFlow):
+    """The mesh's Configure button: things that add several lights at once."""
+
+    def __init__(self) -> None:
+        # What can be imported, by the key it has in the form
+        self._importable: dict[str, tuple[str, str, str, dict[str, Any]]] = {}
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        return self.async_show_menu(step_id="init", menu_options=["import"])
+
+    async def async_step_import(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Add the lights and groups the bridge's own YAML declares."""
+        entry = self.config_entry
+        if user_input is not None:
+            for key in user_input.get(CONF_IMPORT, []):
+                subentry_type, unique_id, title, data = self._importable[key]
+                self.hass.config_entries.async_add_subentry(
+                    entry,
+                    ConfigSubentry(
+                        data=MappingProxyType(data),
+                        subentry_type=subentry_type,
+                        title=title,
+                        unique_id=unique_id,
+                    ),
+                )
+            return self.async_create_entry(data=dict(entry.options))
+
+        try:
+            described = await entry.runtime_data.async_describe()
+        except HomeAssistantError as err:
+            return self.async_abort(
+                reason=err.translation_key or "describe_timeout",
+                description_placeholders=err.translation_placeholders,
+            )
+
+        taken = {subentry.unique_id for subentry in entry.subentries.values()}
+        self._importable = {}
+        options: list[SelectOptionDict] = []
+        for title, data in described.lights:
+            unique_id = str(data[CONF_LIGHT_ID])
+            if unique_id not in taken:
+                self._importable[unique_id] = (SUBENTRY_LIGHT, unique_id, title, data)
+                options.append(
+                    SelectOptionDict(
+                        value=unique_id, label=f"{title} (light {unique_id})"
+                    )
+                )
+        for title, data in described.groups:
+            unique_id = group_unique_id(data[CONF_GROUP_ID])
+            if unique_id not in taken:
+                self._importable[unique_id] = (SUBENTRY_GROUP, unique_id, title, data)
+                options.append(
+                    SelectOptionDict(
+                        value=unique_id,
+                        label=f"{title} (group {data[CONF_GROUP_ID]})",
+                    )
+                )
+        if not options:
+            return self.async_abort(
+                reason="nothing_to_import",
+                description_placeholders={"bridge": entry.data[CONF_BRIDGE]},
+            )
+
+        schema = vol.Schema(
+            {
+                vol.Optional(
+                    CONF_IMPORT, default=list(self._importable)
+                ): SelectSelector(
+                    SelectSelectorConfig(
+                        options=options, multiple=True, mode=SelectSelectorMode.LIST
+                    )
+                )
+            }
+        )
+        return self.async_show_form(
+            step_id="import",
+            data_schema=schema,
+            description_placeholders={"bridge": entry.data[CONF_BRIDGE]},
+        )
 
 
 class LightSubentryFlow(ConfigSubentryFlow):

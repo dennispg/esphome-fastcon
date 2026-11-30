@@ -34,6 +34,28 @@
       "reconfigure_successful": "The mesh was updated."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "FastCon mesh",
+        "menu_options": {
+          "import": "Import lights from the bridge"
+        }
+      },
+      "import": {
+        "title": "Import from {bridge}",
+        "description": "These lights and groups are declared in the ESPHome configuration of {bridge} and are not in Home Assistant yet. Afterwards, remove them from that configuration and flash the device again, so each bulb is controlled from one place.",
+        "data": {
+          "import": "Add"
+        }
+      }
+    },
+    "abort": {
+      "describe_unsupported": "{bridge} doesn't offer its configuration. Update the fastcon component on it and flash it again.",
+      "describe_timeout": "{bridge} didn't answer. Check that the ESPHome device is online.",
+      "nothing_to_import": "{bridge} declares no lights or groups that aren't in Home Assistant already."
+    }
+  },
   "config_subentries": {
     "light": {
       "initiate_flow": {
@@ -143,6 +165,12 @@
     }
   },
   "exceptions": {
+    "describe_unsupported": {
+      "message": "{bridge} doesn't offer its configuration. Update the fastcon component on it and flash it again."
+    },
+    "describe_timeout": {
+      "message": "{bridge} didn't answer. Check that the ESPHome device is online."
+    },
     "unknown_effect": {
       "message": "This group has no effect called {effect}."
     },

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import random
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Any
 
 from homeassistant.const import (
@@ -15,7 +17,24 @@ from homeassistant.const import (
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceNotFound
 
-from .const import DOMAIN, ESPHOME_DOMAIN, SEND_RAW_SUFFIX
+from .const import (
+    CONF_EFFECTS,
+    CONF_GROUP_ID,
+    CONF_KIND,
+    CONF_LIGHT_ID,
+    CONF_MEMBERS,
+    CONFIG_EVENT,
+    DESCRIBE_SUFFIX,
+    DOMAIN,
+    ESPHOME_DOMAIN,
+    KIND_CCT,
+    KIND_RGB,
+    KIND_RGB_CCT,
+    KIND_RGB_WHITE,
+    KIND_WHITE,
+    SEND_RAW_SUFFIX,
+)
+from .effects import normalize_effects
 from .protocol import CommandEncoder
 
 # Queue keys next to the 1-255 light ids, the same ones the firmware uses, so each
@@ -23,6 +42,102 @@ from .protocol import CommandEncoder
 _GROUP_KEY = 0x10000
 _SET_GROUP_KEY = 0x20000
 _GROUP_ON_KEY = 0x30000
+
+
+DESCRIBE_TIMEOUT = 10.0
+
+
+@dataclass
+class Described:
+    """The lights and groups an ESPHome device declares, as subentry data."""
+
+    # Each is (title, data)
+    lights: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+    groups: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+
+
+def _kind(event: dict[str, Any]) -> str:
+    """The bulb type for the component's three supports_* options."""
+    rgb = event.get("rgb") == "1"
+    white = event.get("white") == "1"
+    color_temperature = white and event.get("color_temperature") == "1"
+    if rgb and color_temperature:
+        return KIND_RGB_CCT
+    if rgb and white:
+        return KIND_RGB_WHITE
+    if rgb:
+        return KIND_RGB
+    if color_temperature:
+        return KIND_CCT
+    return KIND_WHITE
+
+
+def parse_described(events: list[dict[str, Any]]) -> Described:
+    """Turn a device's esphome.fastcon_config events into subentry data.
+
+    Anything that doesn't read as expected is left out.
+    """
+    described = Described()
+    effects: dict[int, list[dict[str, Any]]] = {}
+    for event in events:
+        try:
+            kind = event.get("type")
+            name = str(event.get("name") or "").strip()
+            if kind == "light":
+                light_id = int(event["light_id"])
+                described.lights.append(
+                    (
+                        name or f"Light {light_id}",
+                        {CONF_LIGHT_ID: light_id, CONF_KIND: _kind(event)},
+                    )
+                )
+            elif kind == "group":
+                group_id = int(event["group_id"])
+                members = sorted(
+                    int(member)
+                    for member in event.get("members", "").split(",")
+                    if member
+                )
+                described.groups.append(
+                    (
+                        name or f"Group {group_id}",
+                        {
+                            CONF_GROUP_ID: group_id,
+                            CONF_KIND: _kind(event),
+                            CONF_MEMBERS: members,
+                            CONF_EFFECTS: effects.setdefault(group_id, []),
+                        },
+                    )
+                )
+            elif kind == "effect":
+                effects.setdefault(int(event["group_id"]), []).append(
+                    {
+                        "name": name,
+                        "mode": event.get("mode"),
+                        "speed": int(event["speed"]),
+                        "steps": list(bytes.fromhex(event["steps"])),
+                    }
+                )
+        except (KeyError, ValueError):
+            continue
+
+    for _, data in described.groups:
+        try:
+            data[CONF_EFFECTS] = normalize_effects(_unique_names(data[CONF_EFFECTS]))
+        except ValueError:
+            data[CONF_EFFECTS] = []
+    return described
+
+
+def _unique_names(effects: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """ESPHome allows two effects with one name; the first keeps it here."""
+    seen: set[str] = set()
+    unique = []
+    for effect in effects:
+        if effect["name"] and effect["name"] not in seen:
+            seen.add(effect["name"])
+            unique.append(effect)
+    return unique
 
 
 def bridge_names(hass: HomeAssistant) -> list[str]:
@@ -126,6 +241,47 @@ class FastconBridge:
         await self._async_send(
             _SET_GROUP_KEY + light_id, self._encoder.set_group(light_id, group_id)
         )
+
+    async def async_describe(self, timeout: float = DESCRIBE_TIMEOUT) -> Described:
+        """Ask the ESPHome device which lights and groups its YAML declares."""
+        service = f"{self.name}{DESCRIBE_SUFFIX}"
+        if not self._hass.services.has_service(ESPHOME_DOMAIN, service):
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="describe_unsupported",
+                translation_placeholders={"bridge": self.name},
+            )
+
+        # The device repeats this number in its answers, which tells them apart from
+        # answers to anyone else's request
+        request = random.randrange(1, 2**31)
+        events: list[dict[str, Any]] = []
+        done = asyncio.Event()
+
+        @callback
+        def received(event: Event) -> None:
+            if event.data.get("request") != str(request):
+                return
+            events.append(dict(event.data))
+            if event.data.get("type") == "done":
+                done.set()
+
+        unsubscribe = self._hass.bus.async_listen(CONFIG_EVENT, received)
+        try:
+            await self._hass.services.async_call(
+                ESPHOME_DOMAIN, service, {"request": request}, blocking=True
+            )
+            async with asyncio.timeout(timeout):
+                await done.wait()
+        except TimeoutError as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="describe_timeout",
+                translation_placeholders={"bridge": self.name},
+            ) from err
+        finally:
+            unsubscribe()
+        return parse_described(events)
 
     async def _async_send(self, key: int, payload: bytes) -> None:
         try:

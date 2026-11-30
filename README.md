@@ -310,6 +310,23 @@ Bulbs repeat each advertisement many times, so an identical one from the same se
 
 With `continuous: false` the window starts a scan and stops it when it closes. If your tracker scans continuously for another component, the window uses that scan and leaves it running. Commands can still be sent while listening, but the radio is shared, so bulbs are more likely to miss them. Keep windows short. From a lambda, the same call is `id(fastcon_controller).listen(10)`.
 
+### Reporting the YAML lights
+
+A third action, `esphome.<device name>_fastcon_describe`, reports the lights, groups and `fastcon_scene` effects declared in the device's YAML, so the Home Assistant integration can import them. It takes one argument:
+
+- **request** (int): any number. It comes back in each answer, to tell the answers to different requests apart.
+
+The device answers with `esphome.fastcon_config` events, one for each light, group and effect, then one of type `done`:
+
+| `type` | Other fields |
+|---|---|
+| `light` | `name`, `light_id`, and `rgb`, `white`, `color_temperature` (the three `supports_*` options, as `1` or `0`) |
+| `group` | `name`, `group_id`, `members` (light IDs separated by commas), and the same three options |
+| `effect` | `group_id`, `name`, `mode` (`flash` or `fade`), `speed`, `steps` (hex, one byte per step) |
+| `done` | `lights` and `groups`: how many of each were reported |
+
+The mesh key is not reported.
+
 ### Sharing bulbs with YAML lights
 
 If a bulb is controlled both by a YAML light and through the bridge, each side only knows about its own commands, so their states will drift apart. Give each bulb one owner.
@@ -331,6 +348,17 @@ Use it or the YAML lights above for a given bulb, not both.
 5. Optionally, use **Add group** for each group: a name, the group ID, its member lights and its effects.
 
 It needs Home Assistant 2026.2 or newer. Lights and groups can be changed later from their menu on the FastCon entry.
+
+### Moving over from YAML lights
+
+If the ESP32 already has your lights in its YAML, the integration can read them from it, so nothing has to be typed in again:
+
+1. Add `bridge: true` (and `custom_services: true` under `api:`) to the configuration, keep the lights as they are, and flash.
+2. Set up the integration as above, with that device as the bridge.
+3. On the FastCon entry, choose **Configure > Import lights from the bridge**. It lists the lights and groups the device declares that aren't in Home Assistant yet. Names, IDs, bulb types, group members and `fastcon_scene` effects come across. Other effects and options such as transitions don't.
+4. Remove the `light:` entries from the ESP32's configuration (and `mesh_key`, if you like) and flash again.
+
+Between steps 3 and 4 each bulb has two entities in Home Assistant, the old ESPHome one and the new one. They work, but each only knows about its own commands. The old entities' history and any automations that use them don't move to the new ones.
 
 ### What it does today
 
