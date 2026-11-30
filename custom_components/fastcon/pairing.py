@@ -1,8 +1,11 @@
-"""Bringing bulbs that belong to no mesh into this one.
+"""Bringing bulbs that have been reset into this mesh.
 
-See the pairing notes in protocol.py for the exchange. For a while, this asks such
-bulbs to identify themselves, gives each one that answers the next free light id and
+See the pairing notes in protocol.py for the exchange. For a while, this asks bulbs
+to identify themselves, gives each reset one that answers the next free light id and
 the mesh key, and waits for its first heartbeat as confirmation.
+
+Bulbs that are in a mesh answer the scan too. They are left alone: the ones in this
+mesh already have a light id, and the others are somebody else's.
 """
 
 from __future__ import annotations
@@ -13,8 +16,8 @@ from dataclasses import dataclass
 from homeassistant.core import Event, HomeAssistant, callback
 
 from .bridge import FastconBridge
-from .const import ADVERTISEMENT_EVENT
-from .protocol import decode_identity
+from .const import ADVERTISEMENT_EVENT, DEVICE_TYPE_KINDS, KIND_RGB_CCT
+from .protocol import BulbIdentity, decode_identity
 
 # How long to look for bulbs, and how often to send something
 DURATION = 30
@@ -26,14 +29,23 @@ MAX_LIGHT_ID = 255
 
 @dataclass
 class FoundBulb:
-    """A bulb that answered the scan."""
+    """A reset bulb that answered the scan."""
 
-    identity: bytes
+    identity: BulbIdentity
     light_id: int
     mac: str
     # Whether a heartbeat with its light id and our key was heard
     confirmed: bool = False
     assigns: int = 0
+
+    @property
+    def kind(self) -> str:
+        """The bulb type for the device type it announced."""
+        return DEVICE_TYPE_KINDS.get(self.identity.device_type, KIND_RGB_CCT)
+
+    @property
+    def kind_known(self) -> bool:
+        return self.identity.device_type in DEVICE_TYPE_KINDS
 
 
 class PairingSession:
@@ -51,6 +63,13 @@ class PairingSession:
         self._duration = DURATION
         self._interval = INTERVAL
         self._bulbs: dict[bytes, FoundBulb] = {}
+        # Device ids of bulbs heard that belong to another mesh
+        self._other_mesh: set[bytes] = set()
+
+    @property
+    def other_mesh_count(self) -> int:
+        """How many bulbs answered that are in some other mesh."""
+        return len(self._other_mesh)
 
     def _next_light_id(self) -> int | None:
         for light_id in range(1, MAX_LIGHT_ID + 1):
@@ -66,12 +85,16 @@ class PairingSession:
             return
 
         if (identity := decode_identity(frame)) is not None:
-            if identity in self._bulbs:
+            if identity.device_id in self._bulbs:
+                return
+            if not identity.is_unpaired:
+                if identity.key != self._bridge.mesh_key:
+                    self._other_mesh.add(identity.device_id)
                 return
             if (light_id := self._next_light_id()) is None:
                 return
             self._taken.add(light_id)
-            self._bulbs[identity] = FoundBulb(
+            self._bulbs[identity.device_id] = FoundBulb(
                 identity, light_id, str(event.data.get("mac", ""))
             )
             return

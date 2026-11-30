@@ -147,6 +147,7 @@ class FastconOptionsFlow(OptionsFlow):
     def __init__(self) -> None:
         # What can be imported, by the key it has in the form
         self._importable: dict[str, tuple[str, str, str, dict[str, Any]]] = {}
+        self._session: pairing.PairingSession | None = None
         self._pairing: asyncio.Task[list[FoundBulb]] | None = None
         self._found: list[FoundBulb] = []
 
@@ -186,8 +187,8 @@ class FastconOptionsFlow(OptionsFlow):
                 for subentry in entry.subentries.values()
                 if subentry.subentry_type == SUBENTRY_LIGHT
             }
-            session = pairing.PairingSession(self.hass, entry.runtime_data, taken)
-            self._pairing = self.hass.async_create_task(session.async_run())
+            self._session = pairing.PairingSession(self.hass, entry.runtime_data, taken)
+            self._pairing = self.hass.async_create_task(self._session.async_run())
         if not self._pairing.done():
             return self.async_show_progress(
                 step_id="search",
@@ -214,8 +215,13 @@ class FastconOptionsFlow(OptionsFlow):
     ) -> ConfigFlowResult:
         """Add the bulbs that were found as lights."""
         entry = self.config_entry
+        other_mesh = self._session.other_mesh_count if self._session else 0
         if not self._found:
-            return self.async_abort(reason="no_bulbs_found")
+            # Bulbs that answered but hold another mesh's key were not reset
+            return self.async_abort(
+                reason="only_other_meshes" if other_mesh else "no_bulbs_found",
+                description_placeholders={"other_mesh": str(other_mesh)},
+            )
 
         if user_input is not None:
             for bulb in self._found:
@@ -225,10 +231,7 @@ class FastconOptionsFlow(OptionsFlow):
                     entry,
                     ConfigSubentry(
                         data=MappingProxyType(
-                            {
-                                CONF_LIGHT_ID: bulb.light_id,
-                                CONF_KIND: user_input[CONF_KIND],
-                            }
+                            {CONF_LIGHT_ID: bulb.light_id, CONF_KIND: bulb.kind}
                         ),
                         subentry_type=SUBENTRY_LIGHT,
                         title=f"Light {bulb.light_id}",
@@ -237,30 +240,27 @@ class FastconOptionsFlow(OptionsFlow):
                 )
             return self.async_create_entry(data=dict(entry.options))
 
-        options = [
-            SelectOptionDict(
-                value=str(bulb.light_id),
-                label=(
-                    f"Light {bulb.light_id} ({bulb.mac})"
-                    if bulb.confirmed
-                    else f"Light {bulb.light_id} ({bulb.mac}, no answer)"
-                ),
-            )
-            for bulb in self._found
-        ]
+        def label(bulb: FoundBulb) -> str:
+            notes = [bulb.mac]
+            if not bulb.kind_known:
+                notes.append(f"unknown type {bulb.identity.device_type}")
+            if not bulb.confirmed:
+                notes.append("no answer")
+            return f"Light {bulb.light_id} ({', '.join(notes)})"
+
         confirmed = [str(bulb.light_id) for bulb in self._found if bulb.confirmed]
         schema = vol.Schema(
             {
                 vol.Optional(CONF_BULBS, default=confirmed): SelectSelector(
                     SelectSelectorConfig(
-                        options=options, multiple=True, mode=SelectSelectorMode.LIST
-                    )
-                ),
-                vol.Required(CONF_KIND, default=KIND_RGB_CCT): SelectSelector(
-                    SelectSelectorConfig(
-                        options=KINDS,
-                        mode=SelectSelectorMode.DROPDOWN,
-                        translation_key=CONF_KIND,
+                        options=[
+                            SelectOptionDict(
+                                value=str(bulb.light_id), label=label(bulb)
+                            )
+                            for bulb in self._found
+                        ],
+                        multiple=True,
+                        mode=SelectSelectorMode.LIST,
                     )
                 ),
             }
@@ -271,6 +271,7 @@ class FastconOptionsFlow(OptionsFlow):
             description_placeholders={
                 "found": str(len(self._found)),
                 "confirmed": str(len(confirmed)),
+                "other_mesh": str(other_mesh),
             },
         )
 

@@ -26,6 +26,24 @@ KIND_CCT = "cct"
 KIND_WHITE = "white"
 KINDS = [KIND_RGB_CCT, KIND_RGB_WHITE, KIND_RGB, KIND_CCT, KIND_WHITE]
 
+# The bulb type for the device type a bulb announces when it is paired: the brMesh
+# app's light types by what they can do, as listed in Zoft123's ha-esp-ble-bridge.
+# A type that isn't here is taken to be the most capable kind.
+DEVICE_TYPE_KINDS: dict[int, str] = {
+    **dict.fromkeys((43050, 44493, 43709, 44235, 44483, 44935), KIND_RGB_CCT),
+    43169: KIND_RGB_WHITE,
+    43168: KIND_RGB,
+    **dict.fromkeys(
+        (43051, 43745, 44495, 44838, 43754, 45548, 45544, 45546, 45550, 45552),
+        KIND_CCT,
+    ),
+    **dict.fromkeys(
+        (43049, 44876, 45776, 45559, 44601, 44060, 43759)
+        + (45543, 45545, 45547, 45549, 45551, 45655),
+        KIND_WHITE,
+    ),
+}
+
 # The ESPHome integration exposes a device's actions as esphome.<device>_<action>
 ESPHOME_DOMAIN = "esphome"
 SEND_RAW_SUFFIX = "_fastcon_send_raw"

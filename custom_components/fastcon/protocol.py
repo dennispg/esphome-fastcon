@@ -260,19 +260,24 @@ def set_group(light_id: int, group_id: int) -> bytes:
 
 # ---- Pairing ----
 #
-# How a bulb joins a mesh, as far as it is known. It comes from two sources that agree:
-# the discovery code proposed in pull request 26, and two packets captured off the air
-# that are quoted in the tofuweasel fork (they are the test vectors for the decoders
-# below). None of it has been tried on a bulb from this code yet.
+# How a bulb joins a mesh. The exchange was worked out from the brMesh app by Zoft123
+# (ha-esp-ble-bridge, whose pairing runs on real lamps) and captured byte by byte by
+# AdysTech (br-mesh-controller); pull request 26 by clsferguson brought both to this
+# project. What is sent here is built the way ha-esp-ble-bridge builds it. The decoders
+# are also tested against two packets captured off the air, quoted in tofuweasel's fork.
+# None of it has been tried on a bulb from this code yet.
 #
 # 1. The controller broadcasts a scan (type 0).
-# 2. A bulb that belongs to no mesh answers with its identity (type 1).
-# 3. The controller sends that identity back with a light id, a group and the mesh key
-#    (type 2), encrypted with the default key since the bulb has no other yet.
+# 2. Bulbs answer with their identity (type 1): a device id, a device type and the key
+#    they hold, unencrypted. A bulb that has been reset holds the default key. Bulbs
+#    that are in a mesh answer too, with that mesh's key.
+# 3. The controller sends a bulb its device id back with a light id and the mesh key
+#    (type 2), encrypted with the key the bulb announced.
 # 4. The bulb starts sending heartbeats (type 3) encrypted with the mesh key.
 #
 # What the controller sends is a normal radio payload. What a bulb sends is the bare
-# 16-byte command body: no preamble, address, CRC or whitening.
+# command body, 16 bytes (the app also accepts 24): no preamble, address, CRC or
+# whitening.
 
 COMMAND_TYPE_SCAN = 0
 COMMAND_TYPE_IDENTITY = 1
@@ -280,12 +285,43 @@ COMMAND_TYPE_ASSIGN = 2
 COMMAND_TYPE_HEARTBEAT = 3
 
 BULB_FRAME_SIZE = 16
+_BULB_FRAME_SIZES = (16, 24)
 IDENTITY_SIZE = 6
 _HEARTBEAT_OPCODE = 0x04
+# Frames of the app's extended protocol (light ids above 255, gateways), which needs
+# a different reply that isn't implemented
+_EXTENDED_PREFIX = bytes((0xA5, 0x5A))
+_DEVICE_TYPE_GATEWAY = 43756
+# How every radio payload starts once whitened: a command, ours or one a bulb relays
+_RADIO_PREFIX = _whiten(_radio_header(DEFAULT_ADDRESS))
+
+
+@dataclass(frozen=True)
+class BulbIdentity:
+    """What a bulb says about itself in answer to a scan."""
+
+    device_id: bytes
+    # The app's number for the kind of device, e.g. 43050 for an RGB + warm/cold bulb
+    device_type: int
+    # The key the bulb holds: the default key after a reset, otherwise its mesh's
+    key: bytes
+
+    @property
+    def is_unpaired(self) -> bool:
+        return self.key == DEFAULT_ENCRYPT_KEY
+
+
+def _bulb_frame(frame: bytes) -> bytes | None:
+    """The 16 bytes of a frame a bulb sent, or None for anything else."""
+    if len(frame) not in _BULB_FRAME_SIZES:
+        return None
+    if frame.startswith((_EXTENDED_PREFIX, _RADIO_PREFIX)):
+        return None
+    return frame[:BULB_FRAME_SIZE]
 
 
 def pairing_scan(sequence: int) -> bytes:
-    """Payload that asks bulbs without a mesh to identify themselves."""
+    """Payload that asks bulbs to identify themselves."""
     return encode_command(
         DEFAULT_ENCRYPT_KEY,
         sequence,
@@ -298,48 +334,48 @@ def pairing_scan(sequence: int) -> bytes:
 
 
 def pairing_assign(
-    sequence: int, identity: bytes, light_id: int, mesh_key: bytes, group_id: int = 1
+    sequence: int, bulb: BulbIdentity, light_id: int, mesh_key: bytes
 ) -> bytes:
-    """Payload that gives the bulb with this identity a light id and the mesh key."""
-    if len(identity) != IDENTITY_SIZE or len(mesh_key) != 4:
-        raise ValueError("An identity is 6 bytes and a mesh key 4")
-    inner = identity + bytes((light_id & 0xFF, group_id & 0xFF)) + mesh_key
+    """Payload that gives a bulb a light id and the mesh key."""
+    if len(bulb.device_id) != IDENTITY_SIZE or len(mesh_key) != 4:
+        raise ValueError("A device id is 6 bytes and a mesh key 4")
+    # The 1 is what the app sends there
+    inner = bulb.device_id + bytes((light_id & 0xFF, 1)) + mesh_key
     return encode_command(
-        DEFAULT_ENCRYPT_KEY,
+        bulb.key,
         sequence,
-        0,
+        light_id,
         inner,
         forward=False,
         command_type=COMMAND_TYPE_ASSIGN,
     )
 
 
-def decode_identity(frame: bytes) -> bytes | None:
-    """The identity in a frame from a bulb that belongs to no mesh, or None.
-
-    Such a bulb sends its identity, two bytes of device type and its key, which is
-    the default key, all unencrypted behind the usual header.
-    """
-    if len(frame) != BULB_FRAME_SIZE:
+def decode_identity(frame: bytes) -> BulbIdentity | None:
+    """A bulb's answer to a scan, or None if frame isn't one that can be paired."""
+    body = _bulb_frame(frame)
+    if body is None:
         return None
-    header = bytes(a ^ b for a, b in zip(frame[:4], DEFAULT_ENCRYPT_KEY))
-    if (header[0] >> 4) & 0x07 != COMMAND_TYPE_IDENTITY:
+    header = body[0] ^ DEFAULT_ENCRYPT_KEY[0]
+    if (header >> 4) & 0x07 != COMMAND_TYPE_IDENTITY:
         return None
-    if frame[12:] != DEFAULT_ENCRYPT_KEY:
+    device_type = int.from_bytes(body[10:12], "little")
+    # The app's extended addressing, which isn't supported
+    if header & 0x0F > 2 or device_type == _DEVICE_TYPE_GATEWAY:
         return None
-    if header[3] != (sum(header[:3]) + sum(frame[4:])) & 0xFF:
-        return None
-    return bytes(frame[4 : 4 + IDENTITY_SIZE])
+    return BulbIdentity(bytes(body[4:10]), device_type, bytes(body[12:16]))
 
 
 def decode_heartbeat(mesh_key: bytes, frame: bytes) -> int | None:
     """The light id in a heartbeat from a bulb of this mesh, or None.
 
-    A relayed control command is not a heartbeat, so it proves nothing about a bulb.
+    The checksum only works out under the right key, so another mesh's heartbeat is
+    not taken for one of ours. A relayed control command is not a heartbeat either.
     """
-    if len(frame) != BULB_FRAME_SIZE:
+    bulb_frame = _bulb_frame(frame)
+    if bulb_frame is None:
         return None
-    body = bytearray(frame)
+    body = bytearray(bulb_frame)
     for index in range(4):
         body[index] ^= DEFAULT_ENCRYPT_KEY[index]
     for index in range(4, len(body)):
@@ -351,9 +387,6 @@ def decode_heartbeat(mesh_key: bytes, frame: bytes) -> int | None:
         return None
     light_id = body[5]
     if body[4] & 0x0F != _HEARTBEAT_OPCODE or light_id == 0:
-        return None
-    # The key byte is the mesh key's last byte, or on some bulbs their own light id
-    if body[2] not in (mesh_key[3], light_id):
         return None
     return light_id
 
@@ -405,9 +438,13 @@ class CommandEncoder:
         """Payload that asks bulbs without a mesh to identify themselves."""
         return pairing_scan(self._next_sequence())
 
-    def pairing_assign(self, identity: bytes, light_id: int) -> bytes:
-        """Payload that brings the bulb with this identity into the mesh."""
-        return pairing_assign(self._next_sequence(), identity, light_id, self._mesh_key)
+    @property
+    def mesh_key(self) -> bytes:
+        return self._mesh_key
+
+    def pairing_assign(self, bulb: BulbIdentity, light_id: int) -> bytes:
+        """Payload that brings a bulb into the mesh."""
+        return pairing_assign(self._next_sequence(), bulb, light_id, self._mesh_key)
 
     def heartbeat(self, frame: bytes) -> int | None:
         """The light id if frame is a heartbeat from a bulb of this mesh."""

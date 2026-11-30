@@ -36,7 +36,7 @@ from .const import (
     SEND_RAW_SUFFIX,
 )
 from .effects import normalize_effects
-from .protocol import CommandEncoder
+from .protocol import BulbIdentity, CommandEncoder
 
 # Queue keys next to the 1-255 light ids, the same ones the firmware uses, so each
 # group and each bulb's set-group command has its own "newest wins" slot
@@ -268,21 +268,30 @@ class FastconBridge:
         """Ask bulbs that belong to no mesh to identify themselves."""
         await self._async_send_repeated(self._encoder.pairing_scan())
 
-    async def async_send_pairing_assign(self, identity: bytes, light_id: int) -> None:
-        """Give the bulb with this identity a light id and this mesh's key."""
+    async def async_send_pairing_assign(
+        self, bulb: BulbIdentity, light_id: int
+    ) -> None:
+        """Give a bulb a light id and this mesh's key."""
+        # Its own queue slots, so answers to different bulbs don't replace each other
         await self._async_send_repeated(
-            self._encoder.pairing_assign(identity, light_id)
+            self._encoder.pairing_assign(bulb, light_id), light_id
         )
+
+    @property
+    def mesh_key(self) -> bytes:
+        return self._encoder.mesh_key
 
     def heartbeat(self, frame: bytes) -> int | None:
         """The light id if frame is a heartbeat from a bulb of this mesh."""
         return self._encoder.heartbeat(frame)
 
-    async def _async_send_repeated(self, payload: bytes) -> None:
+    async def _async_send_repeated(self, payload: bytes, slot: int = 0) -> None:
         # Pairing shares the radio with listening, so each packet goes out a few
         # times. Separate queue slots keep the copies from replacing each other.
         for copy in range(_PAIRING_COPIES):
-            await self._async_send(_PAIRING_KEY + copy, payload)
+            await self._async_send(
+                _PAIRING_KEY + slot * _PAIRING_COPIES + copy, payload
+            )
 
     async def async_describe(self, timeout: float = DESCRIBE_TIMEOUT) -> Described:
         """Ask the ESPHome device which lights and groups its YAML declares."""

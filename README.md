@@ -376,18 +376,20 @@ Two things differ from the YAML lights:
 
 ### Pairing new bulbs
 
-**Untested on real bulbs.** The packet formats come from the discovery work in [#26](https://github.com/dennispg/esphome-fastcon/pull/26) and from two captured packets, which agree with each other, but no bulb has been paired with this code yet. If you try it, please report how it goes.
+**Untested on real bulbs.** The packets are built the way [ha-esp-ble-bridge](https://github.com/Zoft123/ha-esp-ble-bridge) builds them, which pairs real lamps, and the decoders read two packets captured off the air correctly. But no bulb has been paired with this code yet. If you try it, please report how it goes.
 
 The bridge has to be able to listen, so its ESPHome configuration needs `esp32_ble_tracker` (see [Listening](#listening)). Then:
 
 1. Reset the bulbs you want to add, so they are in pairing mode (usually by switching them off and on several times, until they blink), and leave them on.
 2. On the FastCon entry, choose **Configure > Pair new bulbs**.
-3. For 30 seconds the integration asks bulbs without a mesh to identify themselves. Each one that answers is given the next free light ID and the mesh's key, and is then expected to answer with that key.
-4. Pick which of the bulbs found to add as lights, and their bulb type. Rename them afterwards from each light's menu.
+3. For 30 seconds the integration asks bulbs to identify themselves. Each reset bulb that answers is given the next free light ID and the mesh's key, and is then expected to answer with that key.
+4. Pick which of the bulbs found to add as lights. Each gets the bulb type it reported. Rename them, or change the type, from each light's menu.
 
 Things to know:
 
-- Any FastCon bulb in pairing mode within range is taken, including a neighbor's. Pair when only your own are in pairing mode.
+- Bulbs that are in a mesh answer too, with that mesh's key. They are left alone, whether they are yours or a neighbor's. To move such a bulb here, reset it first.
+- Any reset FastCon bulb within range is taken, including a neighbor's. Pair when only your own have been reset.
+- If bulbs aren't found, let the bridge listen more of the time while pairing, with `interval: 50ms` and `window: 25ms` under the tracker's `scan_parameters` (the values ha-esp-ble-bridge uses).
 - The brMesh app doesn't know about bulbs paired here. To use both, pair in the app and add the light by hand, or [import](#moving-over-from-yaml-lights) it.
 - A bulb listed as "no answer" was given its ID and key but wasn't heard afterwards. It may still have been paired: add it and try it.
 
@@ -448,7 +450,7 @@ The foundational protocol reverse engineering work was done by [Mooody](https://
 
 The group control, set-group and built-in effect frame formats were decoded by [leon101noel](https://github.com/leon101noel), and the group format was independently confirmed by [oriolfda](https://github.com/oriolfda/esphome-fastcon).
 
-The pairing frames the Home Assistant integration uses (scan, identity, assign and heartbeat) were worked out by [clsferguson](https://github.com/clsferguson) in #26. Two captured packets published in [tofuweasel](https://github.com/tofuweasel/esphome-fastcon)'s fork confirmed the identity and heartbeat layouts, and serve as the integration's test vectors.
+The pairing exchange the Home Assistant integration uses (scan, identity, assign and heartbeat) was worked out from the brMesh app by [Zoft123](https://github.com/Zoft123/ha-esp-ble-bridge) in ha-esp-ble-bridge, a project that grew out of this component. The integration builds its pairing packets the same way, and its table of bulb types by device type comes from there too. [AdysTech](https://github.com/AdysTech/br-mesh-controller)'s byte-level captures document the same exchange. [clsferguson](https://github.com/clsferguson) brought both to this project in #26, with a first implementation. Two captured packets published in [tofuweasel](https://github.com/tofuweasel/esphome-fastcon)'s fork confirmed the identity and heartbeat layouts, and serve as the integration's test vectors.
 
 ### Contributors
 
@@ -461,6 +463,8 @@ Thank you to everyone who kept this project going with pull requests, forks and 
 - [brownnath2000](https://github.com/brownnath2000/esphome-fastcon-repeat): per-light color capability flags, the basis for `supports_rgb` / `supports_white`
 - [hoogiesngrinderz](https://github.com/hoogiesngrinderz/esphome-fastcon-repeat): sending commands more than once for bulbs that miss them
 - [zentik-fr](https://github.com/zentik-fr/esphome-brmesh): research into effects and the white mode payload
+- [clsferguson](https://github.com/clsferguson): the auto-discovery proposal that led to the radio bridge and the Home Assistant integration, and the research it gathered on pairing (#26)
+- [Zoft123](https://github.com/Zoft123/ha-esp-ble-bridge): ha-esp-ble-bridge, whose working pairing the integration's pairing follows
 - [tofuweasel](https://github.com/tofuweasel/esphome-fastcon), building on [scross01](https://github.com/scross01/esphome-fastcon) and [brett-todd](https://github.com/brett-todd/esphome-fastcon): a fork that kept builds working for many users, plus native pairing work
 
 ### Implementation References
