@@ -39,7 +39,23 @@
       "init": {
         "title": "FastCon mesh",
         "menu_options": {
+          "pair": "Pair new bulbs",
           "import": "Import lights from the bridge"
+        }
+      },
+      "pair": {
+        "title": "Pair new bulbs",
+        "description": "This looks for bulbs that belong to no mesh for {seconds} seconds, and gives each one it finds the next free light ID and this mesh's key.\n\nPut the bulbs in pairing mode first: reset them the way their manual describes (usually by switching them off and on several times, until they blink) and leave them on. Any FastCon bulb in pairing mode within range is taken, so do this when only your own are.\n\nPairing from Home Assistant is experimental. The brMesh app won't know about bulbs paired here."
+      },
+      "found": {
+        "title": "Bulbs found",
+        "description": "{found} found, {confirmed} of them answered with this mesh's key. A bulb that didn't answer may still have been paired; you can add it and try it.\n\nThe ones you pick are added as lights. Name them afterwards from each light's menu.",
+        "data": {
+          "bulbs": "Add",
+          "kind": "Bulb type"
+        },
+        "data_description": {
+          "kind": "Which LEDs these bulbs have. It can be changed per light afterwards."
         }
       },
       "import": {
@@ -50,7 +66,13 @@
         }
       }
     },
+    "progress": {
+      "search": "Looking for bulbs for {seconds} seconds..."
+    },
     "abort": {
+      "listen_unsupported": "{bridge} can't listen for bulbs. Add `esp32_ble_tracker` to its ESPHome configuration (see the README's Radio Bridge section) and flash it again.",
+      "search_failed": "The search stopped because {bridge} couldn't be reached. Check that the ESPHome device is online.",
+      "no_bulbs_found": "No bulbs in pairing mode were found. Check that they were reset and are on, and that they are near the bridge.",
       "describe_unsupported": "{bridge} doesn't offer its configuration. Update the fastcon component on it and flash it again.",
       "describe_timeout": "{bridge} didn't answer. Check that the ESPHome device is online.",
       "nothing_to_import": "{bridge} declares no lights or groups that aren't in Home Assistant already."

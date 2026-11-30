@@ -374,7 +374,22 @@ Two things differ from the YAML lights:
 - Picking a color or brightness while an effect runs ends the effect and shows that color. The YAML lights hold such changes back until the effect is stopped.
 - A group command can't remove an older command for one of its members that is still waiting on the ESP32, so in a quick burst that older command may go out after it.
 
-Pairing new bulbs from Home Assistant is not in the integration yet.
+### Pairing new bulbs
+
+**Untested on real bulbs.** The packet formats come from the discovery work in [#26](https://github.com/dennispg/esphome-fastcon/pull/26) and from two captured packets, which agree with each other, but no bulb has been paired with this code yet. If you try it, please report how it goes.
+
+The bridge has to be able to listen, so its ESPHome configuration needs `esp32_ble_tracker` (see [Listening](#listening)). Then:
+
+1. Reset the bulbs you want to add, so they are in pairing mode (usually by switching them off and on several times, until they blink), and leave them on.
+2. On the FastCon entry, choose **Configure > Pair new bulbs**.
+3. For 30 seconds the integration asks bulbs without a mesh to identify themselves. Each one that answers is given the next free light ID and the mesh's key, and is then expected to answer with that key.
+4. Pick which of the bulbs found to add as lights, and their bulb type. Rename them afterwards from each light's menu.
+
+Things to know:
+
+- Any FastCon bulb in pairing mode within range is taken, including a neighbor's. Pair when only your own are in pairing mode.
+- The brMesh app doesn't know about bulbs paired here. To use both, pair in the app and add the light by hand, or [import](#moving-over-from-yaml-lights) it.
+- A bulb listed as "no answer" was given its ID and key but wasn't heard afterwards. It may still have been paired: add it and try it.
 
 ### Developing
 

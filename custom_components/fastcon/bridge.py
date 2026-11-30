@@ -32,6 +32,7 @@ from .const import (
     KIND_RGB_CCT,
     KIND_RGB_WHITE,
     KIND_WHITE,
+    LISTEN_SUFFIX,
     SEND_RAW_SUFFIX,
 )
 from .effects import normalize_effects
@@ -42,6 +43,8 @@ from .protocol import CommandEncoder
 _GROUP_KEY = 0x10000
 _SET_GROUP_KEY = 0x20000
 _GROUP_ON_KEY = 0x30000
+_PAIRING_KEY = 0x40000
+_PAIRING_COPIES = 3
 
 
 DESCRIBE_TIMEOUT = 10.0
@@ -241,6 +244,45 @@ class FastconBridge:
         await self._async_send(
             _SET_GROUP_KEY + light_id, self._encoder.set_group(light_id, group_id)
         )
+
+    @property
+    def can_listen(self) -> bool:
+        """Whether the ESPHome device can report what it hears (it has a tracker)."""
+        return self._hass.services.has_service(
+            ESPHOME_DOMAIN, f"{self.name}{LISTEN_SUFFIX}"
+        )
+
+    async def async_listen(self, seconds: int) -> None:
+        """Have the device report FastCon advertisements for a while.
+
+        They arrive as esphome.fastcon_advertisement events.
+        """
+        await self._hass.services.async_call(
+            ESPHOME_DOMAIN,
+            f"{self.name}{LISTEN_SUFFIX}",
+            {"seconds": seconds},
+            blocking=True,
+        )
+
+    async def async_send_pairing_scan(self) -> None:
+        """Ask bulbs that belong to no mesh to identify themselves."""
+        await self._async_send_repeated(self._encoder.pairing_scan())
+
+    async def async_send_pairing_assign(self, identity: bytes, light_id: int) -> None:
+        """Give the bulb with this identity a light id and this mesh's key."""
+        await self._async_send_repeated(
+            self._encoder.pairing_assign(identity, light_id)
+        )
+
+    def heartbeat(self, frame: bytes) -> int | None:
+        """The light id if frame is a heartbeat from a bulb of this mesh."""
+        return self._encoder.heartbeat(frame)
+
+    async def _async_send_repeated(self, payload: bytes) -> None:
+        # Pairing shares the radio with listening, so each packet goes out a few
+        # times. Separate queue slots keep the copies from replacing each other.
+        for copy in range(_PAIRING_COPIES):
+            await self._async_send(_PAIRING_KEY + copy, payload)
 
     async def async_describe(self, timeout: float = DESCRIBE_TIMEOUT) -> Described:
         """Ask the ESPHome device which lights and groups its YAML declares."""

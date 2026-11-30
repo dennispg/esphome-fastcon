@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import MappingProxyType
 from typing import Any
 
@@ -30,6 +31,7 @@ from homeassistant.helpers.selector import (
     TextSelector,
 )
 
+from . import pairing
 from .bridge import bridge_names
 from .const import (
     CONF_BRIDGE,
@@ -46,10 +48,13 @@ from .const import (
     SUBENTRY_LIGHT,
 )
 from .effects import EXAMPLE_EFFECTS, describe_effects, normalize_effects
+from .pairing import FoundBulb
 from .protocol import parse_mesh_key
 
 # The import form's one field: which of the bridge's lights and groups to add
 CONF_IMPORT = "import"
+# The pairing result form's field: which of the bulbs found to add as lights
+CONF_BULBS = "bulbs"
 
 
 def group_unique_id(group_id: int) -> str:
@@ -142,11 +147,132 @@ class FastconOptionsFlow(OptionsFlow):
     def __init__(self) -> None:
         # What can be imported, by the key it has in the form
         self._importable: dict[str, tuple[str, str, str, dict[str, Any]]] = {}
+        self._pairing: asyncio.Task[list[FoundBulb]] | None = None
+        self._found: list[FoundBulb] = []
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        return self.async_show_menu(step_id="init", menu_options=["import"])
+        return self.async_show_menu(step_id="init", menu_options=["pair", "import"])
+
+    async def async_step_pair(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Explain what is about to happen, then search for new bulbs."""
+        entry = self.config_entry
+        placeholders = {"bridge": entry.data[CONF_BRIDGE]}
+        if not entry.runtime_data.can_listen:
+            return self.async_abort(
+                reason="listen_unsupported", description_placeholders=placeholders
+            )
+        if user_input is None:
+            return self.async_show_form(
+                step_id="pair",
+                data_schema=vol.Schema({}),
+                description_placeholders={
+                    **placeholders,
+                    "seconds": str(round(pairing.DURATION)),
+                },
+            )
+        return await self.async_step_search()
+
+    async def async_step_search(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        entry = self.config_entry
+        if self._pairing is None:
+            taken = {
+                subentry.data[CONF_LIGHT_ID]
+                for subentry in entry.subentries.values()
+                if subentry.subentry_type == SUBENTRY_LIGHT
+            }
+            session = pairing.PairingSession(self.hass, entry.runtime_data, taken)
+            self._pairing = self.hass.async_create_task(session.async_run())
+        if not self._pairing.done():
+            return self.async_show_progress(
+                step_id="search",
+                progress_action="search",
+                progress_task=self._pairing,
+                description_placeholders={"seconds": str(round(pairing.DURATION))},
+            )
+        try:
+            self._found = self._pairing.result()
+        except HomeAssistantError:
+            return self.async_show_progress_done(next_step_id="search_failed")
+        return self.async_show_progress_done(next_step_id="found")
+
+    async def async_step_search_failed(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        return self.async_abort(
+            reason="search_failed",
+            description_placeholders={"bridge": self.config_entry.data[CONF_BRIDGE]},
+        )
+
+    async def async_step_found(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Add the bulbs that were found as lights."""
+        entry = self.config_entry
+        if not self._found:
+            return self.async_abort(reason="no_bulbs_found")
+
+        if user_input is not None:
+            for bulb in self._found:
+                if str(bulb.light_id) not in user_input.get(CONF_BULBS, []):
+                    continue
+                self.hass.config_entries.async_add_subentry(
+                    entry,
+                    ConfigSubentry(
+                        data=MappingProxyType(
+                            {
+                                CONF_LIGHT_ID: bulb.light_id,
+                                CONF_KIND: user_input[CONF_KIND],
+                            }
+                        ),
+                        subentry_type=SUBENTRY_LIGHT,
+                        title=f"Light {bulb.light_id}",
+                        unique_id=str(bulb.light_id),
+                    ),
+                )
+            return self.async_create_entry(data=dict(entry.options))
+
+        options = [
+            SelectOptionDict(
+                value=str(bulb.light_id),
+                label=(
+                    f"Light {bulb.light_id} ({bulb.mac})"
+                    if bulb.confirmed
+                    else f"Light {bulb.light_id} ({bulb.mac}, no answer)"
+                ),
+            )
+            for bulb in self._found
+        ]
+        confirmed = [str(bulb.light_id) for bulb in self._found if bulb.confirmed]
+        schema = vol.Schema(
+            {
+                vol.Optional(CONF_BULBS, default=confirmed): SelectSelector(
+                    SelectSelectorConfig(
+                        options=options, multiple=True, mode=SelectSelectorMode.LIST
+                    )
+                ),
+                vol.Required(CONF_KIND, default=KIND_RGB_CCT): SelectSelector(
+                    SelectSelectorConfig(
+                        options=KINDS,
+                        mode=SelectSelectorMode.DROPDOWN,
+                        translation_key=CONF_KIND,
+                    )
+                ),
+            }
+        )
+        return self.async_show_form(
+            step_id="found",
+            data_schema=schema,
+            description_placeholders={
+                "found": str(len(self._found)),
+                "confirmed": str(len(confirmed)),
+            },
+        )
 
     async def async_step_import(
         self, user_input: dict[str, Any] | None = None

@@ -30,5 +30,8 @@ KINDS = [KIND_RGB_CCT, KIND_RGB_WHITE, KIND_RGB, KIND_CCT, KIND_WHITE]
 ESPHOME_DOMAIN = "esphome"
 SEND_RAW_SUFFIX = "_fastcon_send_raw"
 DESCRIBE_SUFFIX = "_fastcon_describe"
+LISTEN_SUFFIX = "_fastcon_listen"
+# What a listening device hears: mac, rssi and the manufacturer data as hex
+ADVERTISEMENT_EVENT = "esphome.fastcon_advertisement"
 # How a device answers fastcon_describe: one event per light, group and effect
 CONFIG_EVENT = "esphome.fastcon_config"
