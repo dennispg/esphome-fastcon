@@ -17,6 +17,8 @@ public:
     using FastconController::discovery_io_started_;
     using FastconController::DiscoveryIO;
     using FastconController::send_discovery_round_;
+    using FastconController::finish_discovery_;
+    using FastconController::discovery_exit_on_state_;
     using FastconController::finish_discovery_round_;
     using FastconController::save_discovery_;
     using FastconController::queue_;
@@ -813,6 +815,58 @@ static void test_recovery_wake_heartbeat_enumerates()
     assert(c.discovery_.candidate == 4);
 }
 
+static void test_discovery_exit_no_control_frames()
+{
+    test_preferences.clear();
+    TestController controller;
+    esp32_ble_tracker::ESP32BLETracker tracker;
+    FastconLight bulb(0);
+    bulb.set_slot(1);
+    bulb.set_controller(&controller);
+    bulb.bind_slot(1);
+    controller.register_light(&bulb);
+    controller.set_preference_key(1);
+    controller.set_discovery(&tracker, 4, 30);
+    controller.discovery_.phase = DiscoveryPhase::DONE;
+    controller.discovery_.count = 1;
+    controller.discovery_.bulbs[0].claimed = 1;
+    controller.discovery_.bulbs[0].light_id = 1;
+    controller.discovery_.key = {0x31, 0x32, 0x33, 0x34};
+    controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    light::LightState state;
+    bulb.setup_state(&state);
+    controller.finish_discovery_();
+    assert(controller.queue_.empty());
+    assert(!state.current_values.state);
+}
+
+static void test_discovery_exit_optin()
+{
+    test_preferences.clear();
+    TestController controller;
+    esp32_ble_tracker::ESP32BLETracker tracker;
+    FastconLight bulb(0);
+    bulb.set_slot(1);
+    bulb.set_controller(&controller);
+    bulb.bind_slot(1);
+    controller.register_light(&bulb);
+    controller.set_preference_key(1);
+    controller.set_discovery(&tracker, 4, 30, true);
+    controller.discovery_.phase = DiscoveryPhase::DONE;
+    controller.discovery_.count = 1;
+    controller.discovery_.bulbs[0].claimed = 1;
+    controller.discovery_.bulbs[0].light_id = 1;
+    controller.discovery_.key = {0x31, 0x32, 0x33, 0x34};
+    controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    light::LightState state;
+    bulb.setup_state(&state);
+    controller.finish_discovery_();
+    assert(controller.queue_.size() == 1);
+    const auto frame = decode_control(controller.queue_.front().data);
+    assert(frame[3] == 0 && frame[4] == 0xff);
+    assert(state.remote_values.is_on() && state.remote_values.get_brightness() == 1.0f);
+}
+
 static void test_rejected_key_preserves_factory_retry()
 {
     const auto start = test_now;
@@ -877,6 +931,8 @@ int main(int argc, char **argv)
         else if (which == "cap") test_stop_attempt_cap();
         else if (which == "wake-heartbeat") test_recovery_wake_heartbeat_enumerates();
         else if (which == "rejected-key-retry") test_rejected_key_preserves_factory_retry();
+        else if (which == "exit-state-off") test_discovery_exit_no_control_frames();
+        else if (which == "exit-state-on") test_discovery_exit_optin();
         else return 2;
         return 0;
     }
@@ -891,6 +947,8 @@ int main(int argc, char **argv)
     test_stop_attempt_cap();
     test_recovery_wake_heartbeat_enumerates();
     test_rejected_key_preserves_factory_retry();
+    test_discovery_exit_no_control_frames();
+    test_discovery_exit_optin();
     test_start_failure_retry();
     test_async_start_failure_retry();
     test_failed_inflight_newer_wins();

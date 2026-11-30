@@ -49,11 +49,13 @@ namespace esphome
 #endif
             }
 #ifdef USE_FASTCON_DISCOVERY
-            void set_discovery(esp32_ble_tracker::ESP32BLETracker *tracker, uint8_t max_lights, uint16_t timeout_s)
+            void set_discovery(esp32_ble_tracker::ESP32BLETracker *tracker, uint8_t max_lights, uint16_t timeout_s,
+                               bool exit_on_state = false)
             {
                 tracker_ = tracker;
                 max_lights_ = max_lights;
                 scan_timeout_ms_ = uint32_t(timeout_s) * 1000;
+                discovery_exit_on_state_ = exit_on_state;
             }
             bool parse_device(const esp32_ble_tracker::ESPBTDevice &device) override;
             void on_scan_end() override
@@ -182,6 +184,7 @@ namespace esphome
             bool mesh_key_confirmed_{false}; // heartbeat evidence, independent of slot allocation
             // Stop partial FACTORY or FAILED for this boot; clean DONE listens, and restore starts false.
             bool discovery_stopped_{false};
+            bool discovery_exit_on_state_{false};
             bool discovery_failed_{false};
             bool failure_reported_{false};
             bool discovery_radio_ready_{false};

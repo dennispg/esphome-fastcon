@@ -455,11 +455,13 @@ namespace esphome
                 this->discovery_failed_ = true;
             if (found)
             {
-                // Predictable final state: ON, full brightness, color unchanged.
-                this->send_group(0, {0xff}, {});
-                for (auto *light : this->lights_)
-                    if (light->get_slot() != 0 && light->get_light_id() != 0)
-                        light->mirror_discovery_on();
+                if (this->discovery_exit_on_state_)
+                {
+                    this->send_group(0, {0xff}, {});
+                    for (auto *light : this->lights_)
+                        if (light->get_slot() != 0 && light->get_light_id() != 0)
+                            light->mirror_discovery_on();
+                }
                 ESP_LOGI(TAG, "Auto-discovery complete: %u bulbs", this->claimed_count_());
             }
             else
