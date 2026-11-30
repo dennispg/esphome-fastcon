@@ -328,16 +328,25 @@ Use it or the YAML lights above for a given bulb, not both.
 2. Install the integration. With [HACS](https://hacs.xyz/): add this repository as a custom repository of type *Integration*, install "FastCon BLE Lights", and restart Home Assistant. Without HACS: copy `custom_components/fastcon` into the `custom_components` folder of your Home Assistant configuration and restart.
 3. Go to **Settings > Devices & services > Add integration** and pick **FastCon**. Choose the bridge and enter your [mesh key](#finding-your-mesh-key).
 4. On the FastCon entry, use **Add light** for each bulb: a name, its light ID (1-255) and which LEDs it has.
+5. Optionally, use **Add group** for each group: a name, the group ID, its member lights and its effects.
 
-It needs Home Assistant 2026.2 or newer.
+It needs Home Assistant 2026.2 or newer. Lights and groups can be changed later from their menu on the FastCon entry.
 
 ### What it does today
 
 - Single bulbs: on/off, brightness, color, color temperature and white, with the same rules as the YAML lights (a plain on or off keeps the bulb's own color, and dimming sends the color along).
+- Groups: one broadcast for the whole group, shown on the members' entities without sending to them again. Group `0` reaches every bulb. See [Group Control](#group-control) for how groups work on the bulbs.
+- A group with a number and members gets an **Assign members** button, which writes the group's number into each member bulb. Press it once after adding the group or changing its members.
+- The bulbs' built-in effects, on groups, picked from the light's effect list. They are written like the YAML `fastcon_scene` effects: a name, a mode, a speed and steps.
 - Lights show as unavailable while the bridge's action isn't there, for example before the ESPHome device has first connected.
 - The bulbs never confirm anything, so the state shown is what was last sent.
 
-Groups, the built-in effects and pairing new bulbs from Home Assistant are not in the integration yet. For those, use the YAML lights.
+Two things differ from the YAML lights:
+
+- Picking a color or brightness while an effect runs ends the effect and shows that color. The YAML lights hold such changes back until the effect is stopped.
+- A group command can't remove an older command for one of its members that is still waiting on the ESP32, so in a quick burst that older command may go out after it.
+
+Pairing new bulbs from Home Assistant is not in the integration yet.
 
 ### Developing
 

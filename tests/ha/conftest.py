@@ -10,11 +10,15 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.fastcon.const import (
     CONF_BRIDGE,
+    CONF_EFFECTS,
+    CONF_GROUP_ID,
     CONF_KIND,
     CONF_LIGHT_ID,
+    CONF_MEMBERS,
     CONF_MESH_KEY,
     DOMAIN,
     KIND_RGB_CCT,
+    SUBENTRY_GROUP,
     SUBENTRY_LIGHT,
 )
 from custom_components.fastcon.protocol import DecodedCommand, decode_command
@@ -45,6 +49,13 @@ class FakeBridge:
             assert command is not None
             decoded.append((call.data["key"], command))
         return decoded
+
+    def sent(self) -> list[tuple[int, str]]:
+        """Each send as (queue key, inner payload without its padding, as hex)."""
+        return [
+            (key, command.inner.rstrip(b"\x00").hex())
+            for key, command in self.commands()
+        ]
 
     def light_data(self) -> list[str]:
         """The light data of each single-bulb command, as hex."""
@@ -84,6 +95,26 @@ def light_subentry(
         subentry_type=SUBENTRY_LIGHT,
         title=title,
         unique_id=str(light_id),
+    )
+
+
+def group_subentry(
+    group_id: int = 1,
+    members: list[int] | None = None,
+    effects: list[dict] | None = None,
+    kind: str = KIND_RGB_CCT,
+    title: str = "Room",
+) -> ConfigSubentryData:
+    return ConfigSubentryData(
+        data={
+            CONF_GROUP_ID: group_id,
+            CONF_KIND: kind,
+            CONF_MEMBERS: members or [],
+            CONF_EFFECTS: effects or [],
+        },
+        subentry_type=SUBENTRY_GROUP,
+        title=title,
+        unique_id=f"group_{group_id}",
     )
 
 

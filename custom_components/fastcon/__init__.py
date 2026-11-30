@@ -10,7 +10,7 @@ from .bridge import FastconBridge
 from .const import CONF_BRIDGE, CONF_MESH_KEY
 from .protocol import parse_mesh_key
 
-PLATFORMS = [Platform.LIGHT]
+PLATFORMS = [Platform.BUTTON, Platform.LIGHT]
 
 FastconConfigEntry = ConfigEntry[FastconBridge]
 
@@ -25,7 +25,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: FastconConfigEntry) -> b
     entry.runtime_data = bridge
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    # Lights are subentries: adding, changing or removing one reloads the mesh
+    # Lights and groups are subentries: adding, changing or removing one reloads the mesh
     entry.async_on_unload(entry.add_update_listener(_async_reload))
     return True
 

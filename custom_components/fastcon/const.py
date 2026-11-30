@@ -11,6 +11,13 @@ SUBENTRY_LIGHT = "light"
 CONF_LIGHT_ID = "light_id"
 CONF_KIND = "kind"
 
+# Group subentry data (it has a kind too)
+SUBENTRY_GROUP = "group"
+CONF_GROUP_ID = "group_id"
+# Light IDs of the bulbs whose entities follow the group
+CONF_MEMBERS = "members"
+CONF_EFFECTS = "effects"
+
 # Which LEDs a bulb has
 KIND_RGB_CCT = "rgb_cct"
 KIND_RGB_WHITE = "rgb_white"

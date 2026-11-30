@@ -73,6 +73,62 @@
       "abort": {
         "reconfigure_successful": "The light was updated."
       }
+    },
+    "group": {
+      "initiate_flow": {
+        "user": "Add group",
+        "reconfigure": "Change group"
+      },
+      "entry_type": "Group",
+      "step": {
+        "user": {
+          "title": "Add a group",
+          "description": "A group is one command that all its bulbs obey at the same instant. The bulbs decide which group they obey: use the same number as a group made in the app, or press the group's \"Assign members\" button once after adding it.",
+          "data": {
+            "name": "Name",
+            "group_id": "Group ID",
+            "kind": "Bulb type",
+            "members": "Members",
+            "effects": "Effects"
+          },
+          "data_description": {
+            "group_id": "0 is every bulb, with no setup. Otherwise pick 1 to 192; the app keeps the higher numbers for itself.",
+            "kind": "Which LEDs the group's bulbs have.",
+            "members": "The lights that follow this group in Home Assistant. Group 0 without members follows every light.",
+            "effects": "The bulbs' own flash and fade effects. Each has a name, a mode (flash or fade), a speed from 1 to 100, and 1 to 9 steps out of: off, red, green, blue, yellow, cyan, magenta, white, warm_white, cold_white."
+          }
+        },
+        "reconfigure": {
+          "title": "Change a group",
+          "data": {
+            "name": "Name",
+            "group_id": "Group ID",
+            "kind": "Bulb type",
+            "members": "Members",
+            "effects": "Effects"
+          },
+          "data_description": {
+            "group_id": "0 is every bulb, with no setup. Otherwise pick 1 to 192; the app keeps the higher numbers for itself.",
+            "kind": "Which LEDs the group's bulbs have.",
+            "members": "The lights that follow this group in Home Assistant. After changing them, press the group's \"Assign members\" button.",
+            "effects": "The bulbs' own flash and fade effects. Each has a name, a mode (flash or fade), a speed from 1 to 100, and 1 to 9 steps out of: off, red, green, blue, yellow, cyan, magenta, white, warm_white, cold_white."
+          }
+        }
+      },
+      "error": {
+        "group_id_taken": "Another group in this mesh already uses this ID.",
+        "invalid_effects": "The effects can't be used: {effects_error}."
+      },
+      "abort": {
+        "reconfigure_successful": "The group was updated."
+      }
+    }
+  },
+  "entity": {
+    "button": {
+      "assign_members": {
+        "name": "Assign members"
+      }
     }
   },
   "selector": {
@@ -87,6 +143,9 @@
     }
   },
   "exceptions": {
+    "unknown_effect": {
+      "message": "This group has no effect called {effect}."
+    },
     "bridge_unavailable": {
       "message": "The radio bridge {bridge} is not available. Check that the ESPHome device is online."
     }

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import random
 from collections.abc import Callable
+from typing import Any
 
 from homeassistant.const import (
     ATTR_DOMAIN,
@@ -16,6 +17,12 @@ from homeassistant.exceptions import HomeAssistantError, ServiceNotFound
 
 from .const import DOMAIN, ESPHOME_DOMAIN, SEND_RAW_SUFFIX
 from .protocol import CommandEncoder
+
+# Queue keys next to the 1-255 light ids, the same ones the firmware uses, so each
+# group and each bulb's set-group command has its own "newest wins" slot
+_GROUP_KEY = 0x10000
+_SET_GROUP_KEY = 0x20000
+_GROUP_ON_KEY = 0x30000
 
 
 def bridge_names(hass: HomeAssistant) -> list[str]:
@@ -36,6 +43,9 @@ class FastconBridge:
         self._service = f"{name}{SEND_RAW_SUFFIX}"
         # Starts at a random number, so a restart doesn't replay the numbers just used
         self._encoder = CommandEncoder(mesh_key, random.randrange(1, 255))
+        # The single-bulb light entities by light id, so a group can show its result
+        # on its members
+        self.lights: dict[int, Any] = {}
         self._listeners: list[Callable[[], None]] = []
         self._unsubscribe: list[CALLBACK_TYPE] = []
 
@@ -90,6 +100,32 @@ class FastconBridge:
         bulb replaces an older one that hasn't gone out yet.
         """
         await self._async_send(light_id, self._encoder.single(light_id, light_data))
+
+    async def async_send_group(self, group_id: int, light_data: bytes) -> None:
+        """Send one command that every bulb in the group obeys."""
+        await self._async_send(
+            _GROUP_KEY + group_id, self._encoder.group(group_id, light_data)
+        )
+
+    async def async_send_scene(
+        self, group_id: int, flash: bool, speed: int, steps: list[int]
+    ) -> None:
+        """Start a built-in effect on a group. The bulbs then run it by themselves."""
+        # The bulbs have to be on first: a group "on" at full brightness, which keeps
+        # their color. It has its own queue slot so the effect doesn't replace it.
+        await self._async_send(
+            _GROUP_ON_KEY + group_id, self._encoder.group(group_id, bytes((0xFF,)))
+        )
+        await self._async_send(
+            _GROUP_KEY + group_id,
+            self._encoder.scene(group_id, flash, speed, steps),
+        )
+
+    async def async_send_set_group(self, light_id: int, group_id: int) -> None:
+        """Store a group number in one bulb (0 takes it out of its group)."""
+        await self._async_send(
+            _SET_GROUP_KEY + light_id, self._encoder.set_group(light_id, group_id)
+        )
 
     async def _async_send(self, key: int, payload: bytes) -> None:
         try:

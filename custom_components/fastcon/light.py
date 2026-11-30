@@ -1,4 +1,4 @@
-"""FastCon lights."""
+"""FastCon lights: single bulbs and groups."""
 
 from __future__ import annotations
 
@@ -7,29 +7,38 @@ from typing import Any
 from homeassistant.components.light import (
     ATTR_BRIGHTNESS,
     ATTR_COLOR_TEMP_KELVIN,
+    ATTR_EFFECT,
     ATTR_RGB_COLOR,
     ATTR_WHITE,
+    EFFECT_OFF,
     ColorMode,
     LightEntity,
+    LightEntityFeature,
 )
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
 
 from . import FastconConfigEntry
 from .const import (
+    CONF_EFFECTS,
+    CONF_GROUP_ID,
     CONF_KIND,
     CONF_LIGHT_ID,
+    CONF_MEMBERS,
     DOMAIN,
     KIND_CCT,
     KIND_RGB,
     KIND_RGB_CCT,
     KIND_RGB_WHITE,
     KIND_WHITE,
+    SUBENTRY_GROUP,
     SUBENTRY_LIGHT,
 )
+from .effects import MODE_FLASH
 
 # The same range the ESPHome component uses (153 to 500 mireds)
 MIN_KELVIN = 2000
@@ -39,6 +48,7 @@ _MAX_MIREDS = 1_000_000 / MIN_KELVIN
 
 # What the app sends for white on a bulb with a single white: both whites at half
 _WHITE = bytes((0, 0, 0, 0x7F, 0x7F))
+_OFF = bytes((0x00,))
 
 _COLOR_MODES: dict[str, set[ColorMode]] = {
     KIND_RGB_CCT: {ColorMode.RGB, ColorMode.COLOR_TEMP},
@@ -61,12 +71,24 @@ async def async_setup_entry(
     entry: FastconConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Add one light per light subentry."""
+    """Add one light per light or group subentry."""
     for subentry_id, subentry in entry.subentries.items():
         if subentry.subentry_type == SUBENTRY_LIGHT:
-            async_add_entities(
-                [FastconLight(entry, subentry)], config_subentry_id=subentry_id
-            )
+            entity: FastconLight = FastconLight(entry, subentry)
+        elif subentry.subentry_type == SUBENTRY_GROUP:
+            entity = FastconGroup(entry, subentry)
+        else:
+            continue
+        async_add_entities([entity], config_subentry_id=subentry_id)
+
+
+def subentry_device_info(subentry: ConfigSubentry) -> DeviceInfo:
+    """The device of a light or group. Its identity doesn't depend on its number."""
+    return DeviceInfo(
+        identifiers={(DOMAIN, subentry.subentry_id)},
+        name=subentry.title,
+        manufacturer="FastCon",
+    )
 
 
 def brightness_byte(brightness: int) -> int:
@@ -112,15 +134,11 @@ class FastconLight(LightEntity, RestoreEntity):
 
     def __init__(self, entry: FastconConfigEntry, subentry: ConfigSubentry) -> None:
         self._bridge = entry.runtime_data
-        self._light_id: int = subentry.data[CONF_LIGHT_ID]
+        self._light_id: int = subentry.data.get(CONF_LIGHT_ID, 0)
         kind: str = subentry.data[CONF_KIND]
 
-        self._attr_unique_id = f"{entry.entry_id}_{self._light_id}"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, self._attr_unique_id)},
-            name=subentry.title,
-            manufacturer="FastCon",
-        )
+        self._attr_unique_id = subentry.subentry_id
+        self._attr_device_info = subentry_device_info(subentry)
         self._attr_supported_color_modes = _COLOR_MODES[kind]
         self._attr_color_mode = _FIRST_COLOR_MODE[kind]
         self._attr_is_on = False
@@ -135,20 +153,22 @@ class FastconLight(LightEntity, RestoreEntity):
     def available(self) -> bool:
         return self._bridge.available
 
+    def _stored(self) -> dict[str, Any]:
+        return {
+            "brightness": self._attr_brightness,
+            "color_mode": self._attr_color_mode,
+            "rgb_color": self._attr_rgb_color,
+            "color_temp_kelvin": self._attr_color_temp_kelvin,
+        }
+
     @property
     def extra_restore_state_data(self) -> ExtraStoredData:
-        return _StoredLight(
-            {
-                "brightness": self._attr_brightness,
-                "color_mode": self._attr_color_mode,
-                "rgb_color": self._attr_rgb_color,
-                "color_temp_kelvin": self._attr_color_temp_kelvin,
-            }
-        )
+        return _StoredLight(self._stored())
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         self.async_on_remove(self._bridge.async_add_listener(self.async_write_ha_state))
+        self._async_register()
 
         if (state := await self.async_get_last_state()) is not None:
             self._attr_is_on = state.state == "on"
@@ -157,6 +177,18 @@ class FastconLight(LightEntity, RestoreEntity):
             # What was restored is taken as what the bulb shows, so a plain "turn on"
             # after a restart leaves the bulb's color alone
             self._shown = self._light_data()
+
+    @callback
+    def _async_register(self) -> None:
+        """Let groups find this bulb's entity."""
+        self._bridge.lights[self._light_id] = self
+
+        @callback
+        def unregister() -> None:
+            if self._bridge.lights.get(self._light_id) is self:
+                del self._bridge.lights[self._light_id]
+
+        self.async_on_remove(unregister)
 
     @callback
     def _restore(self, stored: dict[str, Any]) -> None:
@@ -189,11 +221,11 @@ class FastconLight(LightEntity, RestoreEntity):
             return bytes((level, 0, 0, 0, warm, cold))
         return bytes((level,)) + _WHITE
 
+    async def _async_send(self, light_data: bytes) -> None:
+        await self._bridge.async_send_light(self._light_id, light_data)
+
     async def async_turn_on(self, **kwargs: Any) -> None:
-        brightness = self._attr_brightness
-        color_mode = self._attr_color_mode
-        rgb_color = self._attr_rgb_color
-        color_temp_kelvin = self._attr_color_temp_kelvin
+        before = self._stored()
 
         color_picked = True
         if ATTR_RGB_COLOR in kwargs:
@@ -221,13 +253,13 @@ class FastconLight(LightEntity, RestoreEntity):
             light_data = bytes((0x80 | level,)) + shown[1:]
 
         try:
-            await self._bridge.async_send_light(self._light_id, light_data)
+            await self._async_send(light_data)
         except Exception:
             # Nothing went out, so the entity keeps showing what it showed
-            self._attr_brightness = brightness
-            self._attr_color_mode = color_mode
-            self._attr_rgb_color = rgb_color
-            self._attr_color_temp_kelvin = color_temp_kelvin
+            self._attr_brightness = before["brightness"]
+            self._attr_color_mode = before["color_mode"]
+            self._attr_rgb_color = before["rgb_color"]
+            self._attr_color_temp_kelvin = before["color_temp_kelvin"]
             raise
 
         if len(light_data) > 1:
@@ -236,6 +268,116 @@ class FastconLight(LightEntity, RestoreEntity):
         self.async_write_ha_state()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self._bridge.async_send_light(self._light_id, bytes((0x00,)))
+        await self._async_send(_OFF)
         self._attr_is_on = False
         self.async_write_ha_state()
+
+    @callback
+    def async_mirror(self, group: FastconLight, light_data: bytes) -> None:
+        """Show what a group command just did to this bulb. Nothing is sent."""
+        if light_data == _OFF:
+            self._attr_is_on = False
+        elif len(light_data) == 1:
+            # A plain on: the bulb kept its color and took the group's brightness
+            self._attr_is_on = True
+            self._attr_brightness = group.brightness
+            if self._shown is not None:
+                self._shown = bytes((light_data[0] & 0x7F,)) + self._shown[1:]
+        else:
+            self._attr_is_on = True
+            self._attr_brightness = group.brightness
+            self._shown = bytes((light_data[0] & 0x7F,)) + light_data[1:]
+            # A color this bulb's entity can't show is left as it was
+            if group.color_mode in self._attr_supported_color_modes:
+                self._attr_color_mode = group.color_mode
+                self._attr_rgb_color = group.rgb_color
+                self._attr_color_temp_kelvin = group.color_temp_kelvin
+        self.async_write_ha_state()
+
+
+class FastconGroup(FastconLight):
+    """A group: one broadcast that every bulb in it obeys at the same instant."""
+
+    def __init__(self, entry: FastconConfigEntry, subentry: ConfigSubentry) -> None:
+        super().__init__(entry, subentry)
+        self._group_id: int = subentry.data[CONF_GROUP_ID]
+        self._members: list[int] = list(subentry.data.get(CONF_MEMBERS, []))
+        self._effects: dict[str, dict[str, Any]] = {
+            effect["name"]: effect for effect in subentry.data.get(CONF_EFFECTS, [])
+        }
+        if self._effects:
+            self._attr_supported_features = LightEntityFeature.EFFECT
+            self._attr_effect_list = [EFFECT_OFF, *self._effects]
+            self._attr_effect = EFFECT_OFF
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if self._effect_running():
+            # Ending the restored effect takes a full color command
+            self._shown = None
+
+    @callback
+    def _async_register(self) -> None:
+        """A group isn't a bulb, so it has nothing to register."""
+
+    def _stored(self) -> dict[str, Any]:
+        return {**super()._stored(), "effect": self._attr_effect}
+
+    @callback
+    def _restore(self, stored: dict[str, Any]) -> None:
+        super()._restore(stored)
+        # Not sent again: the bulbs are still running it if they were
+        if stored.get("effect") in self._effects:
+            self._attr_effect = stored["effect"]
+
+    def _member_lights(self) -> list[FastconLight]:
+        lights = self._bridge.lights
+        # Group 0 reaches every bulb, so without members it is shown on all of them
+        if not self._members and self._group_id == 0:
+            return list(lights.values())
+        return [lights[member] for member in self._members if member in lights]
+
+    async def _async_send(self, light_data: bytes) -> None:
+        await self._bridge.async_send_group(self._group_id, light_data)
+        for member in self._member_lights():
+            member.async_mirror(self, light_data)
+
+    def _effect_running(self) -> bool:
+        return self._attr_effect in self._effects
+
+    async def _async_start_effect(self, name: str) -> None:
+        effect = self._effects[name]
+        await self._bridge.async_send_scene(
+            self._group_id,
+            effect["mode"] == MODE_FLASH,
+            effect["speed"],
+            effect["steps"],
+        )
+        self._attr_effect = name
+        self._attr_is_on = True
+        # The bulbs no longer show the steady color, so the next one goes out in full
+        self._shown = None
+        self.async_write_ha_state()
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        effect = kwargs.pop(ATTR_EFFECT, None)
+        if effect is not None and effect != EFFECT_OFF:
+            if effect not in self._effects:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="unknown_effect",
+                    translation_placeholders={"effect": effect},
+                )
+            await self._async_start_effect(effect)
+            return
+
+        if self._effect_running() and effect is None and not kwargs:
+            # Turned back on with the effect still selected: start it again
+            await self._async_start_effect(self._attr_effect)
+            return
+
+        # A steady color or brightness ends the effect on the bulbs
+        await super().async_turn_on(**kwargs)
+        if self._effects:
+            self._attr_effect = EFFECT_OFF
+            self.async_write_ha_state()

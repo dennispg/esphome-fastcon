@@ -199,6 +199,61 @@ def single_control(light_id: int, light_data: bytes) -> bytes:
     return bytes(inner)
 
 
+def group_control(group_id: int, light_data: bytes) -> bytes:
+    """Inner payload that sets every bulb in a group (group 0 is every bulb)."""
+    if not 1 <= len(light_data) <= MAX_LIGHT_DATA_SIZE:
+        raise ValueError(f"Light data is 1 to {MAX_LIGHT_DATA_SIZE} bytes")
+    inner = bytearray(INNER_SIZE)
+    inner[0] = 0x03 | ((len(light_data) + 3) << 4)
+    # Device type "light", little-endian
+    inner[1] = 0x2A
+    inner[2] = 0xA8
+    inner[3] = group_id & 0xFF
+    inner[4 : 4 + len(light_data)] = light_data
+    return bytes(inner)
+
+
+# Steps of a built-in effect: each is a bit set of the bulb's channels
+SCENE_BLUE = 0x01
+SCENE_RED = 0x02
+SCENE_GREEN = 0x04
+SCENE_WARM_WHITE = 0x08
+SCENE_COLD_WHITE = 0x10
+SCENE_MAX_STEPS = 9
+SCENE_MAX_STEP = 0x1F
+
+
+def group_scene(group_id: int, flash: bool, speed: int, steps: list[int]) -> bytes:
+    """Inner payload that starts one of the bulbs' own effects on a group.
+
+    flash jumps between the steps, otherwise they fade. speed is 1 to 100, higher is
+    faster.
+    """
+    if not 1 <= len(steps) <= SCENE_MAX_STEPS:
+        raise ValueError(f"An effect has 1 to {SCENE_MAX_STEPS} steps")
+    speed = max(1, min(100, speed))
+    # In 1/64 s. The app's flash speed is 200 - 2*(slider-1); fade uses the slider
+    # value directly, inverted here so higher is faster for both.
+    ticks = 200 - 2 * (speed - 1) if flash else 101 - speed
+    inner = bytearray(INNER_SIZE)
+    inner[0] = 0x0C | ((len(steps) + 2) << 4)
+    inner[1] = group_id & 0xFF
+    inner[2] = ticks
+    inner[3 : 3 + len(steps)] = bytes(step & SCENE_MAX_STEP for step in steps)
+    # The mode bit, and the "grayscale" bit the app always sets, on the first step
+    inner[3] |= (0x80 if flash else 0x00) | 0x40
+    return bytes(inner)
+
+
+def set_group(light_id: int, group_id: int) -> bytes:
+    """Inner payload that stores a group number in one bulb (0 takes it out)."""
+    inner = bytearray(INNER_SIZE)
+    inner[0] = 0x21
+    inner[1] = light_id & 0xFF
+    inner[2] = group_id & 0xFF
+    return bytes(inner)
+
+
 class CommandEncoder:
     """Builds commands for one mesh, numbering them as the firmware does."""
 
@@ -222,4 +277,32 @@ class CommandEncoder:
             self._next_sequence(),
             light_id,
             single_control(light_id, light_data),
+        )
+
+    def group(self, group_id: int, light_data: bytes) -> bytes:
+        """Payload that sets every bulb in a group."""
+        return encode_command(
+            self._mesh_key,
+            self._next_sequence(),
+            0,
+            group_control(group_id, light_data),
+        )
+
+    def scene(self, group_id: int, flash: bool, speed: int, steps: list[int]) -> bytes:
+        """Payload that starts a built-in effect on a group."""
+        return encode_command(
+            self._mesh_key,
+            self._next_sequence(),
+            0,
+            group_scene(group_id, flash, speed, steps),
+        )
+
+    def set_group(self, light_id: int, group_id: int) -> bytes:
+        """Payload that stores a group number in one bulb. Not forwarded, as in the app."""
+        return encode_command(
+            self._mesh_key,
+            self._next_sequence(),
+            light_id,
+            set_group(light_id, group_id),
+            forward=False,
         )
