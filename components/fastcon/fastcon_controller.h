@@ -127,7 +127,7 @@ namespace esphome
             // steps: up to 9, each a bit set of 0x01 blue, 0x02 red, 0x04 green, 0x08 warm white,
             // 0x10 cold white (0x00 is off). An "on" for the group goes out first, so it also starts from off.
             // Like send_group, commands still queued for member_light_ids are dropped.
-            void send_group_scene(uint8_t group_id, bool flash, uint8_t speed, std::vector<uint8_t> steps,
+            bool send_group_scene(uint8_t group_id, bool flash, uint8_t speed, std::vector<uint8_t> steps,
                                   const std::vector<uint8_t> &member_light_ids = {});
             // Store a group number in one bulb (kept by the bulb; 0 removes it from its group)
             void send_set_group(uint8_t light_id, uint8_t group_id);

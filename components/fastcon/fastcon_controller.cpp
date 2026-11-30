@@ -624,11 +624,11 @@ namespace esphome
             queueCommand(GROUP_QUEUE_KEY + group_id, generate_command(5, 0, inner, true), std::move(on_sent));
         }
 
-        void FastconController::send_group_scene(uint8_t group_id, bool flash, uint8_t speed, std::vector<uint8_t> steps,
+        bool FastconController::send_group_scene(uint8_t group_id, bool flash, uint8_t speed, std::vector<uint8_t> steps,
                                                  const std::vector<uint8_t> &member_light_ids)
         {
-            if (steps.empty())
-                return;
+            if (steps.empty() || !this->ready())
+                return false;
             if (steps.size() > 9)
                 steps.resize(9);
             const int s = std::clamp(static_cast<int>(speed), 1, 100);
@@ -659,9 +659,25 @@ namespace esphome
             // Clear this group's slots before queueing, so the "on" always goes out ahead of the effect
             // (a pending steady command would otherwise be replaced in place, ahead of a newly queued
             // "on"). With round-robin repeats the effect is still the last thing sent.
-            drop_queued_(member_light_ids, {GROUP_QUEUE_KEY + group_id, GROUP_ON_QUEUE_KEY + group_id});
-            queueCommand(GROUP_ON_QUEUE_KEY + group_id, generate_command(5, 0, on, true));
-            queueCommand(GROUP_QUEUE_KEY + group_id, generate_command(5, 0, inner, true));
+            auto on_data = generate_command(5, 0, on, true);
+            auto scene_data = generate_command(5, 0, inner, true);
+            std::lock_guard<std::mutex> lock(queue_mutex_);
+            const auto superseded = [&](const Command &c) {
+                return c.light_id == GROUP_QUEUE_KEY + group_id || c.light_id == GROUP_ON_QUEUE_KEY + group_id ||
+                       std::find(member_light_ids.begin(), member_light_ids.end(), c.light_id) != member_light_ids.end();
+            };
+            const auto retained = queue_.size() - std::count_if(queue_.begin(), queue_.end(), superseded);
+            if (max_queue_size_ < 2 || retained > max_queue_size_ - 2)
+            {
+                ESP_LOGW(TAG, "Command queue full, dropping group %u effect", group_id);
+                return false;
+            }
+            if (active_command_pending_ && superseded(active_command_))
+                active_command_superseded_ = true;
+            queue_.erase(std::remove_if(queue_.begin(), queue_.end(), superseded), queue_.end());
+            queue_.push_back(Command{GROUP_ON_QUEUE_KEY + group_id, std::move(on_data), repeat_count_, {}, ++next_generation_});
+            queue_.push_back(Command{GROUP_QUEUE_KEY + group_id, std::move(scene_data), repeat_count_, {}, ++next_generation_});
+            return true;
         }
 
         void FastconController::send_set_group(uint8_t light_id, uint8_t group_id)

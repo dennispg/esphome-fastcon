@@ -144,9 +144,8 @@ namespace esphome
 
         void FastconLight::send_scene_()
         {
-            this->controller_->send_group_scene(this->group_id_, this->scene_->flash, this->scene_->speed,
-                                                this->scene_->steps, this->get_member_ids_());
-            this->scene_sent_ = true;
+            this->scene_sent_ = this->controller_->send_group_scene(this->group_id_, this->scene_->flash, this->scene_->speed,
+                                                                   this->scene_->steps, this->get_member_ids_());
         }
 
         light::LightTraits FastconLight::get_traits()

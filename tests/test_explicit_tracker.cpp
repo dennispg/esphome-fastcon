@@ -12,6 +12,9 @@ class TestController : public FastconController
 {
 public:
     using FastconController::parse_state_device_;
+    using FastconController::queue_;
+    using FastconController::GROUP_ON_QUEUE_KEY;
+    using FastconController::GROUP_QUEUE_KEY;
 #ifdef USE_FASTCON_DISCOVERY
     using FastconController::discovery_;
 #endif
@@ -110,13 +113,55 @@ static void test_explicit_on_air_state()
     assert(controller.is_queue_empty());
 }
 
+class TestLight : public FastconLight
+{
+public:
+    using FastconLight::FastconLight;
+    using FastconLight::scene_sent_;
+    using FastconLight::boot_write_pending_;
+};
+
+static void test_group_scene_partial_queue()
+{
+    TestController controller;
+    controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    controller.set_max_queue_size(2);
+    TestLight group(0);
+    group.set_group_id(1);
+    group.set_controller(&controller);
+    group.boot_write_pending_ = false;
+    FastconLight member(1);
+    light::LightState member_state;
+    member_state.output = &member;
+    group.add_member(&member_state);
+    FastconScene scene{false, 50, {1, 2}};
+
+    controller.queueCommand(9, controller.single_control(9, {0xff}));
+    group.start_scene(&scene);
+    assert(controller.queue_.size() == 1);
+    assert(controller.queue_[0].light_id == 9);
+    assert(!group.scene_sent_);
+
+    controller.clear_queue();
+    group.start_scene(&scene);
+    assert(group.scene_sent_);
+    assert(controller.queue_.size() == 2);
+    assert(controller.queue_[0].light_id == TestController::GROUP_ON_QUEUE_KEY + 1);
+    assert(controller.queue_[1].light_id == TestController::GROUP_QUEUE_KEY + 1);
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1) {
+        if (std::string(argv[1]) == "group-scene-partial-queue") {
+            test_group_scene_partial_queue();
+            return 0;
+        }
         if (std::string(argv[1]) != "on-air") return 2;
         test_explicit_on_air_state();
         return 0;
     }
+    test_group_scene_partial_queue();
     test_explicit_on_air_state();
     test_explicit_tracker_adopts_state_without_writeback();
 #ifdef USE_FASTCON_DISCOVERY
