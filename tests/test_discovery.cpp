@@ -852,6 +852,36 @@ static void test_on_air_state()
     assert(controller.is_queue_empty());
 }
 
+static void test_brmesh_advertisement_framing()
+{
+    test_advertisements.clear();
+    TestController c;
+    esp32_ble_tracker::ESP32BLETracker tracker;
+    prepare(c, tracker);
+    c.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    c.queueCommand(1, c.single_control(1, {0x80}));
+    c.loop();
+    assert(test_adv_type == ADV_TYPE_IND);
+    assert(!test_advertisements.empty());
+    const auto &ad = test_advertisements.back();
+    assert(ad.size() > 3 && ad[0] == 2 && ad[1] == ESP_BLE_AD_TYPE_FLAG && ad[2] == 0x1A);
+}
+
+static void test_short_and_group_on_bytes()
+{
+    TestController c;
+    c.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    light::LightColorValues values;
+    values.state = true;
+    values.brightness = 0.5f;
+    values.mode = static_cast<light::ColorMode>(0);
+    const auto short_on = c.get_light_data(values);
+    assert(short_on.size() == 1 && short_on[0] == 0x80);
+    assert(c.send_group_scene(1, false, 50, {0x22}, {1, 2}));
+    const auto frames = drain_controls(c);
+    assert(!frames.empty() && frames.front()[3] == 1 && frames.front()[4] == 0x80);
+}
+
 static void test_done_telemetry_failure_keeps_heartbeats()
 {
     test_preferences.clear();
@@ -1091,6 +1121,8 @@ int main(int argc, char **argv)
         test_sequence_save_failure(argv[0]);
         test_sequence_invalid_store();
         test_sequence_block_exhaustion();
+        test_brmesh_advertisement_framing();
+        test_short_and_group_on_bytes();
     }
     if (argc > 1) {
         const std::string which(argv[1]);

@@ -3,7 +3,8 @@
 #include <vector>
 using esp_err_t = int;
 constexpr int ESP_OK = 0, ESP_BT_STATUS_SUCCESS = 0;
-constexpr int BLE_ADDR_TYPE_PUBLIC = 0, ADV_TYPE_NONCONN_IND = 3, ADV_CHNL_ALL = 7;
+constexpr int BLE_ADDR_TYPE_PUBLIC = 0, ADV_TYPE_NONCONN_IND = 3, ADV_TYPE_IND = 0, ADV_CHNL_ALL = 7;
+constexpr int ESP_BLE_ADV_FLAG_LE_ONLY = 0x10;
 constexpr int ADV_FILTER_ALLOW_SCAN_ANY_CON_ANY = 0, ESP_BLE_AD_TYPE_FLAG = 1;
 constexpr int ESP_BLE_ADV_FLAG_BREDR_NOT_SPT = 4, ESP_BLE_ADV_FLAG_GEN_DISC = 2;
 constexpr int ESP_BLE_AD_MANUFACTURER_SPECIFIC_TYPE = 0xff;
@@ -27,10 +28,11 @@ inline int test_start_advertise_result = ESP_OK;
 inline unsigned test_start_advertise_calls = 0;
 inline int test_stop_advertising_result = ESP_OK;
 inline unsigned test_stop_advertising_calls = 0;
+inline int test_adv_type = -1;
 inline const char *esp_err_to_name(int) { return "test error"; }
 inline int esp_ble_gap_config_adv_data_raw(uint8_t *data, uint8_t length) {
     test_advertisements.emplace_back(data, data + length);
     return test_advertise_result;
 }
-inline int esp_ble_gap_start_advertising(esp_ble_adv_params_t *) { ++test_start_advertise_calls; return test_start_advertise_result != ESP_OK ? test_start_advertise_result : test_advertise_result; }
+inline int esp_ble_gap_start_advertising(esp_ble_adv_params_t *params) { ++test_start_advertise_calls; test_adv_type = params->adv_type; return test_start_advertise_result != ESP_OK ? test_start_advertise_result : test_advertise_result; }
 inline int esp_ble_gap_stop_advertising() { ++test_stop_advertising_calls; return test_stop_advertising_result; }

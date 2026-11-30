@@ -319,7 +319,7 @@ namespace esphome
                 esp_ble_adv_params_t adv_params = {
                     .adv_int_min = adv_interval_min_,
                     .adv_int_max = adv_interval_max_,
-                    .adv_type = ADV_TYPE_NONCONN_IND,
+                    .adv_type = ADV_TYPE_IND,
                     .own_addr_type = BLE_ADDR_TYPE_PUBLIC,
                     .peer_addr = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
                     .peer_addr_type = BLE_ADDR_TYPE_PUBLIC,
@@ -348,7 +348,7 @@ namespace esphome
                 // Add flags
                 adv_data_raw[adv_data_len++] = 2;
                 adv_data_raw[adv_data_len++] = ESP_BLE_AD_TYPE_FLAG;
-                adv_data_raw[adv_data_len++] = ESP_BLE_ADV_FLAG_BREDR_NOT_SPT | ESP_BLE_ADV_FLAG_GEN_DISC;
+                adv_data_raw[adv_data_len++] = 0x1A;
 
                 // Add manufacturer data
 #ifdef USE_FASTCON_DISCOVERY
@@ -515,7 +515,7 @@ namespace esphome
                 // No color chosen yet (e.g. a plain "turn on" after the controller
                 // restarted). Send the short "on + brightness" command so the bulb keeps its own
                 // last color. Sending every color channel as 0 here would light the bulb "black".
-                return std::vector<uint8_t>({on_brightness});
+                return std::vector<uint8_t>({0x80});
             }
 
             if (has_rgb)
@@ -695,7 +695,7 @@ namespace esphome
             on[1] = 0x2A;
             on[2] = 0xA8;
             on[3] = group_id;
-            on[4] = 0xFF;
+            on[4] = 0x80;
 
             // Clear this group's slots before queueing, so the "on" always goes out ahead of the effect
             // (a pending steady command would otherwise be replaced in place, ahead of a newly queued
