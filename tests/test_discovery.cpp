@@ -682,6 +682,72 @@ static void test_on_air_state()
     assert(controller.is_queue_empty());
 }
 
+static void test_done_telemetry_failure_keeps_heartbeats()
+{
+    test_preferences.clear();
+    TestController controller;
+    esp32_ble_tracker::ESP32BLETracker tracker;
+    FastconLight slot(1);
+    light::LightState state;
+    slot.set_slot(1);
+    slot.setup_state(&state);
+    slot.set_controller(&controller);
+    controller.register_light(&slot);
+    prepare(controller, tracker, 4);
+    assert(controller.apply_mesh_key("31323334"));
+    controller.discovery_.phase = DiscoveryPhase::DONE;
+    controller.discovery_stopped_ = false;
+    controller.discovery_.count = 1;
+    controller.discovery_.bulbs[0].light_id = 1;
+    controller.discovery_.bulbs[0].claimed = 1;
+    // apply_mesh_key() rebound an empty discovery record; restore the slot mapping
+    slot.bind_slot(1);
+    controller.discovery_io_ = TestController::DiscoveryIO::SEND;
+    controller.loop();
+    test_now += 10000;
+    controller.loop();
+    assert(controller.discovery_io_ == TestController::DiscoveryIO::SCAN);
+    tracker.tick(controller);
+    receive(controller, state_heartbeat(controller.mesh_key_, 1, 0xff));
+    assert(state.current_values.is_on());
+    test_now += 200;
+    controller.loop();
+    tracker.tick(controller);
+    controller.loop();
+    assert(controller.discovery_io_ == TestController::DiscoveryIO::REST);
+
+    test_now += 10000;
+    controller.loop();
+    assert(controller.discovery_io_ == TestController::DiscoveryIO::SCAN);
+    tracker.fail_start = true;
+    tracker.tick(controller);
+    tracker.fail_start = false;
+    controller.loop();
+    assert(controller.discovery_io_ == TestController::DiscoveryIO::STOPPING);
+    tracker.tick(controller);
+    controller.loop();
+    assert(controller.discovery_io_ == TestController::DiscoveryIO::REST);
+
+    for (int burst = 0; burst < 3; burst++)
+    {
+        test_now += 10000;
+        controller.loop();
+        assert(controller.discovery_io_ == TestController::DiscoveryIO::SCAN);
+        tracker.tick(controller);
+        if (burst == 2)
+        {
+            receive(controller, state_heartbeat(controller.mesh_key_, 1, 0));
+            assert(!state.current_values.is_on());
+            assert(!controller.discovery_failed_);
+        }
+        test_now += 200;
+        controller.loop();
+        tracker.tick(controller);
+        controller.loop();
+        assert(controller.discovery_io_ == TestController::DiscoveryIO::REST);
+    }
+}
+
 static void test_multiple_ids_in_one_scan()
 {
     test_preferences.clear();
@@ -719,7 +785,8 @@ int main(int argc, char **argv)
 {
     if (argc > 1) {
         const std::string which(argv[1]);
-        if (which == "multi-id") test_multiple_ids_in_one_scan();
+        if (which == "done-failure") test_done_telemetry_failure_keeps_heartbeats();
+        else if (which == "multi-id") test_multiple_ids_in_one_scan();
         else if (which == "on-air") test_on_air_state();
         else if (which == "fresh-telemetry") test_fresh_done_keeps_passive_telemetry();
         else if (which == "telemetry") test_telemetry_scan_defers_to_inflight_control();
@@ -730,6 +797,7 @@ int main(int argc, char **argv)
         else return 2;
         return 0;
     }
+    test_done_telemetry_failure_keeps_heartbeats();
     test_multiple_ids_in_one_scan();
     test_on_air_state();
     test_fresh_done_keeps_passive_telemetry();

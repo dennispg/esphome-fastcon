@@ -211,9 +211,15 @@ namespace esphome
                     }
                     else
                     {
-                        ESP_LOGW(TAG, "Discovery scan start failed (status %d); candidate retained without a listen window",
-                                 (int) param->scan_start_cmpl.status);
-                        this->discovery_failed_ = true;
+                        if (this->discovery_.phase == DiscoveryPhase::DONE)
+                            ESP_LOGW(TAG, "Steady-state telemetry scan start failed (status %d); retrying next cycle",
+                                     (int) param->scan_start_cmpl.status);
+                        else
+                        {
+                            ESP_LOGW(TAG, "Discovery scan start failed (status %d); candidate retained without a listen window",
+                                     (int) param->scan_start_cmpl.status);
+                            this->discovery_failed_ = true;
+                        }
                     }
                 }
                 break;
@@ -222,9 +228,15 @@ namespace esphome
                     (this->discovery_io_ == DiscoveryIO::SCAN || this->discovery_io_ == DiscoveryIO::STOPPING) &&
                     param->scan_stop_cmpl.status != ESP_BT_STATUS_SUCCESS)
                 {
-                    ESP_LOGW(TAG, "Discovery scan stop failed (status %d); candidate retained",
-                             (int) param->scan_stop_cmpl.status);
-                    this->discovery_failed_ = true;
+                    if (this->discovery_.phase == DiscoveryPhase::DONE)
+                        ESP_LOGW(TAG, "Steady-state telemetry scan stop failed (status %d); retrying next cycle",
+                                 (int) param->scan_stop_cmpl.status);
+                    else
+                    {
+                        ESP_LOGW(TAG, "Discovery scan stop failed (status %d); candidate retained",
+                                 (int) param->scan_stop_cmpl.status);
+                        this->discovery_failed_ = true;
+                    }
                 }
                 break;
 #endif
