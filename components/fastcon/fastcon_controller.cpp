@@ -1,5 +1,7 @@
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <string>
 #include "esphome/core/component_iterator.h"
 #include "esphome/core/log.h"
 #include "esphome/components/light/color_mode.h"
@@ -218,6 +220,111 @@ namespace esphome
         }
 #endif
 
+#ifdef USE_FASTCON_BRIDGE_RX
+        void FastconController::on_bridge_listen_(int32_t seconds)
+        {
+            if (seconds < 1)
+            {
+                ESP_LOGW(TAG, "fastcon_listen: seconds must be 1 to %u, got %d", (unsigned) MAX_LISTEN_SECONDS,
+                         (int) seconds);
+                return;
+            }
+            this->listen(static_cast<uint32_t>(seconds));
+        }
+
+        void FastconController::listen(uint32_t seconds)
+        {
+            seconds = std::clamp<uint32_t>(seconds, 1, MAX_LISTEN_SECONDS);
+            if (!this->listening_)
+            {
+                this->listen_started_scan_ = false;
+                this->reported_.fill(Reported{});
+            }
+            this->listening_ = true;
+            this->listen_start_ = millis();
+            this->listen_duration_ = seconds * 1000;
+            ESP_LOGD(TAG, "Listening for %u s", (unsigned) seconds);
+        }
+
+        void FastconController::listen_loop_(uint32_t now)
+        {
+            if (!this->listening_)
+                return;
+
+            const auto scanner = this->parent_->get_scanner_state();
+            if (now - this->listen_start_ >= this->listen_duration_)
+            {
+                this->listening_ = false;
+                // Only a scan this window started is stopped: stop_scan() also turns off the
+                // tracker's continuous scanning
+                if (this->listen_started_scan_ && scanner == esp32_ble_tracker::ScannerState::RUNNING)
+                    this->parent_->stop_scan();
+                ESP_LOGD(TAG, "Listen window closed");
+                return;
+            }
+
+            // Start a scan, and start another if one ends before the window does
+            if (this->listen_manages_scan_ && scanner == esp32_ble_tracker::ScannerState::IDLE)
+            {
+                this->parent_->start_scan();
+                this->listen_started_scan_ = true;
+            }
+        }
+
+        bool FastconController::parse_device(const esp32_ble_tracker::ESPBTDevice &device)
+        {
+            if (!this->listening_)
+                return false;
+
+            bool reported = false;
+            for (const auto &entry : device.get_manufacturer_datas())
+            {
+                const esp_bt_uuid_t uuid = entry.uuid.get_uuid();
+                if (uuid.len != ESP_UUID_LEN_16 || uuid.uuid.uuid16 != MANUFACTURER_DATA_ID || entry.data.empty())
+                    continue;
+                reported = true;
+
+                // FNV-1a over the sender and the payload, to skip repeats of what was just reported
+                const uint64_t address = device.address_uint64();
+                uint32_t hash = 2166136261UL;
+                for (int shift = 0; shift < 48; shift += 8)
+                    hash = (hash ^ static_cast<uint8_t>(address >> shift)) * 16777619UL;
+                for (const uint8_t byte : entry.data)
+                    hash = (hash ^ byte) * 16777619UL;
+                // 0 marks an unused slot
+                if (hash == 0)
+                    hash = 1;
+
+                const uint32_t now = millis();
+                const bool repeat = std::any_of(this->reported_.begin(), this->reported_.end(),
+                                                [&](const Reported &r)
+                                                { return r.hash == hash && now - r.at < REPORT_REPEAT_MS; });
+                if (repeat)
+                    continue;
+                this->reported_[this->reported_next_] = Reported{hash, now};
+                this->reported_next_ = (this->reported_next_ + 1) % this->reported_.size();
+
+                char mac[18];
+                snprintf(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X", (unsigned) ((address >> 40) & 0xFF),
+                         (unsigned) ((address >> 32) & 0xFF), (unsigned) ((address >> 24) & 0xFF),
+                         (unsigned) ((address >> 16) & 0xFF), (unsigned) ((address >> 8) & 0xFF),
+                         (unsigned) (address & 0xFF));
+                std::string hex;
+                hex.reserve(entry.data.size() * 2);
+                for (const uint8_t byte : entry.data)
+                {
+                    char pair[3];
+                    snprintf(pair, sizeof(pair), "%02x", byte);
+                    hex += pair;
+                }
+                ESP_LOGD(TAG, "Heard %s (%d dBm): %s", mac, device.get_rssi(), hex.c_str());
+                this->fire_homeassistant_event("esphome.fastcon_advertisement",
+                                               {{"mac", mac}, {"rssi", std::to_string(device.get_rssi())}, {"data", hex}});
+            }
+            return reported;
+        }
+#endif
+
         void FastconController::setup()
         {
             ESP_LOGCONFIG(TAG, "Setting up Fastcon BLE Controller...");
@@ -237,6 +344,10 @@ namespace esphome
 #ifdef USE_FASTCON_BRIDGE
             this->register_service(&FastconController::on_bridge_send_raw_, "fastcon_send_raw", {"key", "data"});
             ESP_LOGCONFIG(TAG, "  Radio bridge: on (action fastcon_send_raw)");
+#endif
+#ifdef USE_FASTCON_BRIDGE_RX
+            this->register_service(&FastconController::on_bridge_listen_, "fastcon_listen", {"seconds"});
+            ESP_LOGCONFIG(TAG, "  Radio bridge receive: on (action fastcon_listen, event esphome.fastcon_advertisement)");
 #endif
         }
 
@@ -312,6 +423,10 @@ namespace esphome
         void FastconController::loop()
         {
             const uint32_t now = millis();
+
+#ifdef USE_FASTCON_BRIDGE_RX
+            this->listen_loop_(now);
+#endif
 
             switch (adv_state_)
             {

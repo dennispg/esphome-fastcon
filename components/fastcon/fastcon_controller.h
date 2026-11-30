@@ -19,6 +19,10 @@
 #ifdef USE_FASTCON_BRIDGE
 #include "esphome/components/api/custom_api_device.h"
 #endif
+#ifdef USE_FASTCON_BRIDGE_RX
+#include <array>
+#include "esphome/components/esp32_ble_tracker/esp32_ble_tracker.h"
+#endif
 
 namespace esphome
 {
@@ -30,6 +34,10 @@ namespace esphome
 #ifdef USE_FASTCON_BRIDGE
             ,
                                   public api::CustomAPIDevice
+#endif
+#ifdef USE_FASTCON_BRIDGE_RX
+            ,
+                                  public esp32_ble_tracker::ESPBTDeviceListener
 #endif
         {
         public:
@@ -45,6 +53,20 @@ namespace esphome
             // same key replaces one still waiting, like commands for one light. Returns false,
             // with a warning, if the payload doesn't fit in an advertisement.
             bool send_raw(uint32_t key, const std::vector<uint8_t> &payload);
+
+#ifdef USE_FASTCON_BRIDGE_RX
+            // Open a listen window (1 to 300 seconds). While it is open, each FastCon advertisement
+            // heard is reported to Home Assistant as an esphome.fastcon_advertisement event with
+            // the sender's address, the signal strength and the payload as hex. Calling it again
+            // restarts the window.
+            void listen(uint32_t seconds);
+            bool is_listening() const { return listening_; }
+            // Whether the window starts and stops scans itself. Off when the tracker scans
+            // continuously anyway, so its scanning is left alone.
+            void set_listen_manages_scan(bool manages) { listen_manages_scan_ = manages; }
+            // Called by esp32_ble_tracker for every advertisement it hears
+            bool parse_device(const esp32_ble_tracker::ESPBTDevice &device) override;
+#endif
 
             // 1 byte (off, or on + brightness) or 6 bytes (on + brightness, then blue, red, green, warm, cold)
             std::vector<uint8_t> get_light_data(const light::LightColorValues &values);
@@ -172,6 +194,30 @@ namespace esphome
 #ifdef USE_FASTCON_BRIDGE
             // The fastcon_send_raw action Home Assistant calls: data is the payload as hex
             void on_bridge_send_raw_(int32_t key, std::string data);
+#endif
+#ifdef USE_FASTCON_BRIDGE_RX
+            // The fastcon_listen action Home Assistant calls
+            void on_bridge_listen_(int32_t seconds);
+            // Starts, keeps alive and ends the listen window's scan
+            void listen_loop_(uint32_t now);
+
+            static constexpr uint32_t MAX_LISTEN_SECONDS = 300;
+            // An identical advertisement from the same sender is reported once per this long,
+            // since bulbs repeat each one many times
+            static constexpr uint32_t REPORT_REPEAT_MS = 1000;
+            struct Reported
+            {
+                uint32_t hash;
+                uint32_t at;
+            };
+            std::array<Reported, 16> reported_{};
+            uint8_t reported_next_{0};
+
+            bool listening_{false};
+            bool listen_manages_scan_{true};
+            bool listen_started_scan_{false};
+            uint32_t listen_start_{0};
+            uint32_t listen_duration_{0};
 #endif
 
             // Drop anything still queued (including pending repeats) for these bulbs or queue keys

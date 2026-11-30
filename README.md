@@ -281,6 +281,36 @@ data:
 
 `repeat_count`, `adv_duration` and the other timing options apply to these payloads too. A payload that is not valid hex or is too long is dropped with a warning in the log. From a lambda, the same call is `id(fastcon_controller).send_raw(key, {0x5a, 0x1c, ...})`.
 
+### Listening
+
+Add `esp32_ble_tracker` and the bridge can also report what the bulbs send:
+
+```yaml
+esp32_ble_tracker:
+  scan_parameters:
+    continuous: false   # scanning all the time gets in the way of sending
+    active: false
+
+fastcon:
+  bridge: true
+```
+
+This adds a second action, `esphome.<device name>_fastcon_listen`, with one argument:
+
+- **seconds** (int, 1 to 300): how long to listen. Calling it again restarts the window.
+
+While the window is open, each FastCon advertisement heard (manufacturer data with company id `F0 FF`) fires an `esphome.fastcon_advertisement` event in Home Assistant with:
+
+- **mac**: the sender's address, such as `A4:C1:38:12:34:56`
+- **rssi**: signal strength in dBm
+- **data**: the payload as hex, exactly as received
+
+Bulbs repeat each advertisement many times, so an identical one from the same sender is reported at most once a second. Nothing is reported outside a listen window.
+
+With `continuous: false` the window starts a scan and stops it when it closes. If your tracker scans continuously for another component, the window uses that scan and leaves it running. Commands can still be sent while listening, but the radio is shared, so bulbs are more likely to miss them. Keep windows short. From a lambda, the same call is `id(fastcon_controller).listen(10)`.
+
+### Sharing bulbs with YAML lights
+
 If a bulb is controlled both by a YAML light and through the bridge, each side only knows about its own commands, so their states will drift apart. Give each bulb one owner.
 
 The action can be called by anything that can reach the device's API, so set an [API encryption key](https://esphome.io/components/api/) as usual.

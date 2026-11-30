@@ -2,8 +2,9 @@ import esphome.codegen as cg
 import esphome.config_validation as cv
 import esphome.final_validate as fv
 from esphome import automation
-from esphome.components import esp32_ble, light
-from esphome.const import CONF_ID, CONF_LIGHT_ID
+from esphome.components import esp32_ble, esp32_ble_tracker, light
+from esphome.const import CONF_CONTINUOUS, CONF_ID, CONF_LIGHT_ID
+from esphome.core import CORE
 
 DEPENDENCIES = ["esp32_ble"]
 # The controller's C++ uses the light headers even when no lights are declared
@@ -157,6 +158,21 @@ async def to_code(config):
 
     if config[CONF_BRIDGE]:
         cg.add_define("USE_FASTCON_BRIDGE")
+
+        # With a tracker in the config the bridge can also listen: the fastcon_listen
+        # action opens a window, and what is heard goes to Home Assistant as events
+        tracker_config = CORE.config.get("esp32_ble_tracker")
+        if tracker_config is not None:
+            cg.add_define("USE_FASTCON_BRIDGE_RX")
+            # Events to Home Assistant, without asking for homeassistant_services: true
+            cg.add_define("USE_API_HOMEASSISTANT_SERVICES")
+            await esp32_ble_tracker.register_ble_device(
+                var, {esp32_ble_tracker.CONF_ESP32_BLE_ID: tracker_config[CONF_ID]}
+            )
+            # A tracker that scans continuously is left to it. Otherwise the listen
+            # window starts and stops its own scan.
+            continuous = tracker_config["scan_parameters"][CONF_CONTINUOUS]
+            cg.add(var.set_listen_manages_scan(not continuous))
 
     if config[CONF_ADV_INTERVAL_MAX] < config[CONF_ADV_INTERVAL_MIN]:
         raise cv.Invalid(
