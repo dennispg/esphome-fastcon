@@ -682,11 +682,45 @@ static void test_on_air_state()
     assert(controller.is_queue_empty());
 }
 
+static void test_multiple_ids_in_one_scan()
+{
+    test_preferences.clear();
+    TestController controller;
+    esp32_ble_tracker::ESP32BLETracker tracker;
+    FastconLight first(0), second(0);
+    first.set_slot(1);
+    second.set_slot(2);
+    first.set_controller(&controller);
+    second.set_controller(&controller);
+    controller.register_light(&first);
+    controller.register_light(&second);
+    prepare(controller, tracker);
+    assert(controller.apply_mesh_key("31323334"));
+    assert(controller.discovery_.phase == DiscoveryPhase::ENUMERATE);
+    constexpr uint64_t mac1 = 0x112233445566ULL, mac2 = 0x998877665544ULL;
+    controller.discovery_io_ = TestController::DiscoveryIO::SCAN;
+    receive(controller, heartbeat(controller.mesh_key_, 1), mac1);
+    receive(controller, heartbeat(controller.mesh_key_, 2), mac2);
+    receive(controller, heartbeat(controller.mesh_key_, 1), mac1);
+    assert(controller.discovery_.count == 2);
+    assert(controller.discovery_.bulbs[0].light_id == 1 && controller.discovery_.bulbs[0].mac == mac1);
+    assert(controller.discovery_.bulbs[1].light_id == 2 && controller.discovery_.bulbs[1].mac == mac2);
+    assert(first.get_light_id() == 1 && second.get_light_id() == 2);
+    for (int probe = 0; probe < 16; probe++) controller.finish_discovery_round_();
+    assert(controller.discovery_.phase == DiscoveryPhase::DONE);
+    auto pref = global_preferences->make_preference<DiscoveryRecord>(1, true);
+    DiscoveryRecord saved{};
+    assert(pref.load(&saved) && saved.phase == DiscoveryPhase::DONE && saved.count == 2);
+    assert(saved.bulbs[0].claimed && saved.bulbs[0].light_id == 1 && saved.bulbs[0].mac == mac1);
+    assert(saved.bulbs[1].claimed && saved.bulbs[1].light_id == 2 && saved.bulbs[1].mac == mac2);
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1) {
         const std::string which(argv[1]);
-        if (which == "on-air") test_on_air_state();
+        if (which == "multi-id") test_multiple_ids_in_one_scan();
+        else if (which == "on-air") test_on_air_state();
         else if (which == "fresh-telemetry") test_fresh_done_keeps_passive_telemetry();
         else if (which == "telemetry") test_telemetry_scan_defers_to_inflight_control();
         else if (which == "failed") test_stop_failed_completion();
@@ -696,6 +730,7 @@ int main(int argc, char **argv)
         else return 2;
         return 0;
     }
+    test_multiple_ids_in_one_scan();
     test_on_air_state();
     test_fresh_done_keeps_passive_telemetry();
     test_telemetry_scan_defers_to_inflight_control();

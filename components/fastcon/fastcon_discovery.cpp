@@ -305,7 +305,7 @@ namespace esphome
                         known |= this->discovery_.bulbs[i].light_id == id;
                     for (auto *light : this->lights_)
                         known |= light->get_slot() == 0 && light->get_light_id() == id;
-                    if (!known && this->discovery_.count < this->max_lights_ && !this->heartbeat_seen_)
+                    if (!known && this->discovery_.count < this->max_lights_)
                     {
                         const uint8_t index = this->discovery_.count++;
                         this->discovery_.bulbs[index].light_id = id;
@@ -319,7 +319,6 @@ namespace esphome
                             this->discovery_.bulbs[index] = {};
                             this->discovery_.count--;
                         }
-                        this->heartbeat_seen_ = true;
                     }
                 }
                 else if (this->discovery_.phase == DiscoveryPhase::FACTORY)
