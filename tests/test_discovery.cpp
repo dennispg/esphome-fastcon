@@ -813,6 +813,55 @@ static void test_recovery_wake_heartbeat_enumerates()
     assert(c.discovery_.candidate == 4);
 }
 
+static void test_rejected_key_preserves_factory_retry()
+{
+    const auto start = test_now;
+    auto run = [start](bool reject) {
+        test_now = start;
+        test_preferences.clear();
+        test_advertisements.clear();
+        TestController controller;
+        esp32_ble_tracker::ESP32BLETracker tracker;
+        prepare(controller, tracker, 4, 120);
+        const std::vector<uint8_t> factory{0x4e, 1, 2, 3, 0xe8, 0x70, 0x72, 0xf2, 0xe7, 0x70,
+                                           0x2a, 0xa8, DEFAULT_ENCRYPT_KEY[0], DEFAULT_ENCRYPT_KEY[1],
+                                           DEFAULT_ENCRYPT_KEY[2], DEFAULT_ENCRYPT_KEY[3]};
+        round(controller, tracker, factory);
+        const auto previous = controller.discovery_;
+        const auto key = controller.mesh_key_;
+        assert(previous.phase == DiscoveryPhase::FACTORY && previous.count == 1 && !previous.bulbs[0].claimed);
+        if (reject) {
+            test_storage_ok = false;
+            const bool applied = controller.apply_mesh_key("31323334");
+            test_storage_ok = true;
+            assert(!applied);
+            assert(controller.mesh_key_ == key && controller.discovery_.key == previous.key);
+            assert(controller.discovery_.phase == previous.phase && controller.discovery_.count == previous.count);
+            assert(controller.discovery_.bulbs[0].did == previous.bulbs[0].did &&
+                   controller.discovery_.bulbs[0].light_id == previous.bulbs[0].light_id &&
+                   !controller.discovery_.bulbs[0].claimed);
+        }
+        test_advertisements.clear();
+        for (int i = 0; i < 8; i++) round(controller, tracker);
+        int set_keys = 0;
+        for (const auto &ad : test_advertisements) {
+            assert(ad.size() == 31);
+            std::vector<uint8_t> rf(15, 0);
+            rf.insert(rf.end(), ad.begin() + 7, ad.end());
+            WhiteningContext ctx;
+            whitening_init(0x25, ctx);
+            whitening_encode(rf, ctx);
+            rf[21] ^= DEFAULT_ENCRYPT_KEY[0];
+            if (((rf[21] >> 4) & 7) == 2) set_keys++;
+        }
+        return set_keys;
+    };
+    const int control = run(false);
+    const int rejected = run(true);
+    assert(control == 2);
+    assert(rejected == control);
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1) {
@@ -827,6 +876,7 @@ int main(int argc, char **argv)
         else if (which == "immediate") test_stop_immediate_failure();
         else if (which == "cap") test_stop_attempt_cap();
         else if (which == "wake-heartbeat") test_recovery_wake_heartbeat_enumerates();
+        else if (which == "rejected-key-retry") test_rejected_key_preserves_factory_retry();
         else return 2;
         return 0;
     }
@@ -840,6 +890,7 @@ int main(int argc, char **argv)
     test_stop_immediate_failure();
     test_stop_attempt_cap();
     test_recovery_wake_heartbeat_enumerates();
+    test_rejected_key_preserves_factory_retry();
     test_start_failure_retry();
     test_async_start_failure_retry();
     test_failed_inflight_newer_wins();

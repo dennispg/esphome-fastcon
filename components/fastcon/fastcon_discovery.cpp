@@ -64,11 +64,6 @@ namespace esphome
             {
                 // A different mesh has different identities. Never bind old slots to it.
                 this->discovery_.bulbs = {};
-                this->factory_seen_ = {};
-                this->probe_next_ = {};
-                this->restored_pending_ = {};
-                this->repair_seen_ = {};
-                this->repair_attempts_ = {};
                 this->discovery_.count = 0;
                 this->discovery_.phase = DiscoveryPhase::ENUMERATE;
             }
@@ -78,6 +73,16 @@ namespace esphome
                 this->discovery_ = previous;
                 return false;
             }
+#ifdef USE_FASTCON_DISCOVERY
+            if (this->tracker_ != nullptr)
+            {
+                this->factory_seen_ = {};
+                this->probe_next_ = {};
+                this->restored_pending_ = {};
+                this->repair_seen_ = {};
+                this->repair_attempts_ = {};
+            }
+#endif
             this->clear_queue();
             this->mesh_key_ = key;
 #ifdef USE_FASTCON_DISCOVERY
