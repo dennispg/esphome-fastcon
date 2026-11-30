@@ -1705,6 +1705,8 @@ int main(int argc, char **argv)
     }
     assert(sweep.discovery_.phase == DiscoveryPhase::FAILED && sweep.discovery_.candidate == 10000);
     assert(sweep_tracker.starts == 12500 && test_advertisements.size() == 12500);
+    const auto sweep_finished = test_now;
+    assert(sweep_finished - started == 4374950);
     unsigned probes = 0, wakes = 0;
     for (const auto &advertisement : test_advertisements) {
         std::vector<uint8_t> rf(15, 0);
@@ -1826,6 +1828,6 @@ int main(int argc, char **argv)
     no_claims.loop();
     assert(no_claims_tracker.starts == 0);
 
-    std::cout << "Simulated 10000-key sweep: " << test_now - started << " ms; 10000 group probes plus 2500 reclaim WAKE rounds\n";
+    std::cout << "Simulated 10000-key sweep: " << sweep_finished - started << " ms; 10000 group probes plus 2500 reclaim WAKE rounds\n";
     std::cout << "Discovery runtime tests passed\n";
 }
