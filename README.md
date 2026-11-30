@@ -80,8 +80,9 @@ button:
 
 #### Fastcon Controller
 
-- **mesh_key** (*Required*, string): The mesh key for your Fastcon lights in hexadecimal format (8 characters/4 bytes)
+- **mesh_key** (*Required*, string): The mesh key for your Fastcon lights in hexadecimal format (8 characters/4 bytes). It can only be left out with `bridge: true`, on a controller with no lights of its own
 - **id** (*Optional*, ID): The ID to use for this controller component. Defaults to "fastcon_controller"
+- **bridge** (*Optional*, boolean): Also act as a [radio bridge](#radio-bridge) for Home Assistant. Defaults to false
 - **adv_interval_min** (*Optional*, int): Minimum advertisement interval. Defaults to 0x20
 - **adv_interval_max** (*Optional*, int): Maximum advertisement interval. Defaults to 0x40
 - **adv_duration** (*Optional*, int): Duration of each advertisement in milliseconds. Defaults to 50
@@ -252,6 +253,37 @@ These layouts were worked out by analysing the brMesh Android app (5.92), for in
 | Group control | `((len+3)<<4)\|3`, `2A A8` (light device type), group, then 1- or 6-byte light data |
 | Built-in effect | `((k+2)<<4)\|0x0C`, group, speed (in 1/64 s ticks), then k steps (up to 9; first step `\| 0x40`, plus `\| 0x80` for flash) |
 | Set a bulb's group | `21`, light id, group (forward bit clear) |
+
+## Radio Bridge
+
+**Experimental.** With `bridge: true` the controller also sends payloads that something else has built. It is meant for a Home Assistant integration that keeps the mesh key and the protocol on its side and uses the ESP32 only as the radio. Lights declared in YAML keep working exactly as before, and both share one command queue.
+
+```yaml
+api:
+  custom_services: true   # lets the component add its own action
+
+fastcon:
+  bridge: true
+  # mesh_key is only needed if you also declare lights here
+```
+
+This adds one action to the device in Home Assistant, `esphome.<device name>_fastcon_send_raw`:
+
+- **key** (int, 0 or higher): which queue slot to use. A newer payload with the same key replaces one that is still waiting, the same way a newer command for a light replaces an older one. Use one key per bulb or group, so fast changes such as dimming don't pile up.
+- **data** (string): the payload as hex, 1 to 24 bytes. This is the manufacturer data that follows the company id `F0 FF`, already encrypted and whitened. The controller sends it unchanged.
+
+```yaml
+action: esphome.fastcon_bridge_fastcon_send_raw
+data:
+  key: 1
+  data: "5a1c0e..."
+```
+
+`repeat_count`, `adv_duration` and the other timing options apply to these payloads too. A payload that is not valid hex or is too long is dropped with a warning in the log. From a lambda, the same call is `id(fastcon_controller).send_raw(key, {0x5a, 0x1c, ...})`.
+
+If a bulb is controlled both by a YAML light and through the bridge, each side only knows about its own commands, so their states will drift apart. Give each bulb one owner.
+
+The action can be called by anything that can reach the device's API, so set an [API encryption key](https://esphome.io/components/api/) as usual.
 
 ## Finding Your Mesh Key
 

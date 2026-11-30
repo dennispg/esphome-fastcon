@@ -1,0 +1,37 @@
+# Compile-only test config (used by CI). Not meant to be flashed.
+# A controller that is only a radio bridge: no mesh key and no lights. Home Assistant
+# builds the payloads and sends them with the fastcon_send_raw action.
+esphome:
+  name: fastcon-test-bridge
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+logger:
+
+wifi:
+  ssid: "test-network"
+  password: "test-password"
+
+api:
+  custom_services: true
+
+esp32_ble_server:
+
+external_components:
+  - source:
+      type: local
+      path: ../components
+
+fastcon:
+  bridge: true
+
+button:
+  # send_raw can also be called from a lambda: the same queue, without Home Assistant
+  - platform: template
+    name: "Send a raw payload"
+    on_press:
+      - lambda: |-
+          id(fastcon_controller).send_raw(1, {0x01, 0x02, 0x03, 0x04});

@@ -19,7 +19,7 @@ from esphome.const import (
 )
 from esphome.core import HexInt
 
-from .fastcon_controller import CONF_GROUP_ID, FastconController
+from .fastcon_controller import CONF_GROUP_ID, CONF_MESH_KEY, FastconController
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -204,12 +204,25 @@ def _warn_shared_members(config):
     return config
 
 
+def _validate_controller_has_key(config):
+    # A bridge-only controller may have no mesh key; lights declared here need one
+    fconf = fv.full_config.get()
+    path = fconf.get_path_for_id(config[CONF_CONTROLLER_ID])[:-1]
+    if CONF_MESH_KEY not in fconf.get_config_for_path(path):
+        raise cv.Invalid(
+            "This light needs a mesh_key on its fastcon controller. A controller "
+            "without one (bridge: true) only sends what Home Assistant gives it"
+        )
+    return config
+
+
 FINAL_VALIDATE_SCHEMA = cv.All(
     cv.Schema(
         {cv.Optional(CONF_MEMBERS): [_validate_member]},
         extra=cv.ALLOW_EXTRA,
     ),
     _warn_shared_members,
+    _validate_controller_has_key,
 )
 
 

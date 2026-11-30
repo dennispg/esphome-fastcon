@@ -159,6 +159,65 @@ namespace esphome
             queue_.clear();
         }
 
+        bool FastconController::send_raw(uint32_t key, const std::vector<uint8_t> &payload)
+        {
+            if (payload.empty() || payload.size() > MAX_PAYLOAD_SIZE)
+            {
+                ESP_LOGW(TAG, "Raw payload not sent: %u bytes, must be 1 to %u", (unsigned) payload.size(),
+                         (unsigned) MAX_PAYLOAD_SIZE);
+                return false;
+            }
+            if (key >= RAW_QUEUE_KEY)
+            {
+                ESP_LOGW(TAG, "Raw payload not sent: key %u is out of range", (unsigned) key);
+                return false;
+            }
+            ESP_LOGD(TAG, "Raw payload, key %u: %u bytes", (unsigned) key, (unsigned) payload.size());
+            queueCommand(RAW_QUEUE_KEY + key, payload);
+            return true;
+        }
+
+#ifdef USE_FASTCON_BRIDGE
+        static int hex_digit(char c)
+        {
+            if (c >= '0' && c <= '9')
+                return c - '0';
+            if (c >= 'a' && c <= 'f')
+                return c - 'a' + 10;
+            if (c >= 'A' && c <= 'F')
+                return c - 'A' + 10;
+            return -1;
+        }
+
+        void FastconController::on_bridge_send_raw_(int32_t key, std::string data)
+        {
+            if (key < 0)
+            {
+                ESP_LOGW(TAG, "fastcon_send_raw: key %d must not be negative", (int) key);
+                return;
+            }
+            if (data.size() % 2 != 0 || data.size() > MAX_PAYLOAD_SIZE * 2)
+            {
+                ESP_LOGW(TAG, "fastcon_send_raw: data must be 1 to %u bytes as hex, got %u characters",
+                         (unsigned) MAX_PAYLOAD_SIZE, (unsigned) data.size());
+                return;
+            }
+            std::vector<uint8_t> payload(data.size() / 2);
+            for (size_t i = 0; i < payload.size(); i++)
+            {
+                const int high = hex_digit(data[2 * i]);
+                const int low = hex_digit(data[2 * i + 1]);
+                if (high < 0 || low < 0)
+                {
+                    ESP_LOGW(TAG, "fastcon_send_raw: data is not hex");
+                    return;
+                }
+                payload[i] = static_cast<uint8_t>((high << 4) | low);
+            }
+            this->send_raw(static_cast<uint32_t>(key), payload);
+        }
+#endif
+
         void FastconController::setup()
         {
             ESP_LOGCONFIG(TAG, "Setting up Fastcon BLE Controller...");
@@ -175,6 +234,10 @@ namespace esphome
                 ESP_LOGCONFIG(TAG, "  TX power: Bluetooth stack default (level %d)",
                               (int) esp_ble_tx_power_get(ESP_BLE_PWR_TYPE_ADV));
             }
+#ifdef USE_FASTCON_BRIDGE
+            this->register_service(&FastconController::on_bridge_send_raw_, "fastcon_send_raw", {"key", "data"});
+            ESP_LOGCONFIG(TAG, "  Radio bridge: on (action fastcon_send_raw)");
+#endif
         }
 
         void FastconController::gap_event_handler(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param)

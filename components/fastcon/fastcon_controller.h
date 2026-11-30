@@ -6,7 +6,9 @@
 #include <functional>
 #include <initializer_list>
 #include <mutex>
+#include <string>
 #include <vector>
+#include "esphome/core/defines.h"
 #include "esphome/core/automation.h"
 #include "esphome/core/component.h"
 #include "esphome/core/helpers.h"
@@ -14,6 +16,9 @@
 #include <esp_bt.h>
 #include <esp_gap_ble_api.h>
 #include "esphome/components/light/light_state.h"
+#ifdef USE_FASTCON_BRIDGE
+#include "esphome/components/api/custom_api_device.h"
+#endif
 
 namespace esphome
 {
@@ -22,12 +27,24 @@ namespace esphome
         class FastconLight;
 
         class FastconController : public Component
+#ifdef USE_FASTCON_BRIDGE
+            ,
+                                  public api::CustomAPIDevice
+#endif
         {
         public:
             FastconController() = default;
 
             void setup() override;
             void loop() override;
+
+            // ---- Radio bridge ----
+            // Queue a ready-made payload: the manufacturer data that follows the company id, already
+            // encrypted and whitened by the caller. Nothing here looks at or changes it, so the
+            // mesh key and the protocol can live outside the firmware. A newer payload with the
+            // same key replaces one still waiting, like commands for one light. Returns false,
+            // with a warning, if the payload doesn't fit in an advertisement.
+            bool send_raw(uint32_t key, const std::vector<uint8_t> &payload);
 
             // 1 byte (off, or on + brightness) or 6 bytes (on + brightness, then blue, red, green, warm, cold)
             std::vector<uint8_t> get_light_data(const light::LightColorValues &values);
@@ -148,6 +165,14 @@ namespace esphome
             static constexpr uint32_t GROUP_QUEUE_KEY = 0x10000;     // + group id (steady state or effect)
             static constexpr uint32_t SET_GROUP_QUEUE_KEY = 0x20000; // + light id
             static constexpr uint32_t GROUP_ON_QUEUE_KEY = 0x30000;  // + group id (the "on" sent before an effect)
+            static constexpr uint32_t RAW_QUEUE_KEY = 0x80000000;    // + the caller's key (radio bridge)
+            // What fits after the flags (3 bytes) and the manufacturer data header (4) in a 31-byte advertisement
+            static constexpr size_t MAX_PAYLOAD_SIZE = 24;
+
+#ifdef USE_FASTCON_BRIDGE
+            // The fastcon_send_raw action Home Assistant calls: data is the payload as hex
+            void on_bridge_send_raw_(int32_t key, std::string data);
+#endif
 
             // Drop anything still queued (including pending repeats) for these bulbs or queue keys
             void drop_queued_(const std::vector<uint8_t> &light_ids, std::initializer_list<uint32_t> keys);
