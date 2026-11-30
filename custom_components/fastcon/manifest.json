@@ -1,0 +1,13 @@
+{
+  "domain": "fastcon",
+  "name": "FastCon",
+  "after_dependencies": ["esphome"],
+  "codeowners": ["@dennispg"],
+  "config_flow": true,
+  "documentation": "https://github.com/dennispg/esphome-fastcon#home-assistant-integration",
+  "integration_type": "hub",
+  "iot_class": "assumed_state",
+  "issue_tracker": "https://github.com/dennispg/esphome-fastcon/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}

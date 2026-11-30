@@ -316,6 +316,37 @@ If a bulb is controlled both by a YAML light and through the bridge, each side o
 
 The action can be called by anything that can reach the device's API, so set an [API encryption key](https://esphome.io/components/api/) as usual.
 
+## Home Assistant Integration
+
+**Experimental, and not yet tested on real bulbs.** This repository also holds a Home Assistant integration, in `custom_components/fastcon`. With it, lights are added and changed in Home Assistant's UI, and the ESP32 only needs flashing once, as a [radio bridge](#radio-bridge). The integration keeps the mesh key and builds the commands; the ESP32 sends them.
+
+Use it or the YAML lights above for a given bulb, not both.
+
+### Setting it up
+
+1. Flash an ESP32 with `bridge: true` (see [Radio Bridge](#radio-bridge)) and add the device to Home Assistant.
+2. Install the integration. With [HACS](https://hacs.xyz/): add this repository as a custom repository of type *Integration*, install "FastCon BLE Lights", and restart Home Assistant. Without HACS: copy `custom_components/fastcon` into the `custom_components` folder of your Home Assistant configuration and restart.
+3. Go to **Settings > Devices & services > Add integration** and pick **FastCon**. Choose the bridge and enter your [mesh key](#finding-your-mesh-key).
+4. On the FastCon entry, use **Add light** for each bulb: a name, its light ID (1-255) and which LEDs it has.
+
+It needs Home Assistant 2026.2 or newer.
+
+### What it does today
+
+- Single bulbs: on/off, brightness, color, color temperature and white, with the same rules as the YAML lights (a plain on or off keeps the bulb's own color, and dimming sends the color along).
+- Lights show as unavailable while the bridge's action isn't there, for example before the ESPHome device has first connected.
+- The bulbs never confirm anything, so the state shown is what was last sent.
+
+Groups, the built-in effects and pairing new bulbs from Home Assistant are not in the integration yet. For those, use the YAML lights.
+
+### Developing
+
+The integration's tests compare its packets with ones produced by the component's C++ code, and run the config flow and lights against a stand-in bridge:
+
+```sh
+uv run --no-project --python 3.13 --with pytest-homeassistant-custom-component pytest
+```
+
 ## Finding Your Mesh Key
 
 The mesh key is crucial for controlling your Fastcon BLE lights. To find your light's mesh key, you first need to setup your devices using an Android device. The app generates a unique mesh key that will be used with all lights that are set up in the app.

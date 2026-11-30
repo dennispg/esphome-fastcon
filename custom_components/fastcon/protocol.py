@@ -1,0 +1,225 @@
+"""FastCon (BRmesh) packet encoding.
+
+A Python port of the ESPHome component's protocol code (components/fastcon:
+protocol.cpp, utils.cpp and FastconController::generate_command). It has no Home
+Assistant imports, so it can be used and tested on its own.
+
+A packet is built in three layers:
+
+1. An inner payload of 12 bytes, e.g. "set light 3 to this color".
+2. A command: a 4-byte header (type, sequence number, key byte, checksum) in front of
+   the inner payload. The header is XORed with a fixed key, the payload with the mesh key.
+3. The radio payload: a preamble and address in front, a CRC behind, and the whole
+   thing whitened. This is what goes out as manufacturer data in a BLE advertisement.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+# Company id of the manufacturer data that carries FastCon packets
+MANUFACTURER_ID = 0xFFF0
+# The most manufacturer data one advertisement holds next to its flags
+MAX_PAYLOAD_SIZE = 24
+
+DEFAULT_ENCRYPT_KEY = bytes((0x5E, 0x36, 0x7B, 0xC4))
+DEFAULT_ADDRESS = bytes((0xC1, 0xC2, 0xC3))
+
+INNER_SIZE = 12
+MAX_LIGHT_DATA_SIZE = 6
+COMMAND_TYPE_CONTROL = 5
+
+_PREAMBLE = bytes((0x71, 0x0F, 0x55))
+_WHITENING_SEED = 0x25
+# The firmware whitens a buffer with this many empty bytes in front, then drops them
+_WHITENING_SKIP = 0x0F
+
+
+def _reverse_8(value: int) -> int:
+    return int(f"{value:08b}"[::-1], 2)
+
+
+def _reverse_16(value: int) -> int:
+    return int(f"{value:016b}"[::-1], 2)
+
+
+def _crc16(address: bytes, data: bytes) -> int:
+    crc = 0xFFFF
+    for byte in (*reversed(address), *(_reverse_8(b) for b in data)):
+        crc ^= byte << 8
+        for _ in range(4):
+            tmp = (crc << 1) & 0xFFFF
+            if crc & 0x8000:
+                tmp ^= 0x1021
+            crc = (tmp << 1) & 0xFFFF
+            if tmp & 0x8000:
+                crc ^= 0x1021
+    return ~_reverse_16(crc) & 0xFFFF
+
+
+def _whiten(data: bytes) -> bytes:
+    """XOR data with the whitening stream. Applying it twice gives the input back."""
+    seed = _WHITENING_SEED
+    f0 = 1
+    f4 = (seed >> 5) & 1
+    f8 = (seed >> 4) & 1
+    fc = (seed >> 3) & 1
+    f10 = (seed >> 2) & 1
+    f14 = (seed >> 1) & 1
+    f18 = seed & 1
+
+    out = bytearray()
+    for index in range(_WHITENING_SKIP + len(data)):
+        v8 = f14 ^ f8
+        v4 = f10 ^ f4
+        vx = f18 ^ fc
+        v0 = vx ^ f0
+        if index >= _WHITENING_SKIP:
+            mask = (
+                ((v8 ^ f18) << 7)
+                | (v0 << 6)
+                | (v4 << 5)
+                | (v8 << 4)
+                | (vx << 3)
+                | (f10 << 2)
+                | (f14 << 1)
+                | f18
+            )
+            out.append(data[index - _WHITENING_SKIP] ^ mask)
+        f0, f4, f8, fc, f10, f14, f18 = (
+            v8 ^ f18,
+            v0,
+            v4,
+            v8,
+            v8 ^ fc,
+            v0 ^ f10,
+            v4 ^ f14,
+        )
+    return bytes(out)
+
+
+def _radio_header(address: bytes) -> bytes:
+    return bytes(_reverse_8(b) for b in (*_PREAMBLE, *reversed(address)))
+
+
+def radio_payload(body: bytes, address: bytes = DEFAULT_ADDRESS) -> bytes:
+    """Wrap a command body for the radio: preamble, address, CRC, whitening."""
+    crc = _crc16(address, body)
+    return _whiten(_radio_header(address) + body + crc.to_bytes(2, "little"))
+
+
+def parse_mesh_key(value: str) -> bytes:
+    """Turn a mesh key written as 8 hex characters into its 4 bytes."""
+    text = value.replace(" ", "")
+    if len(text) != 8:
+        raise ValueError("The mesh key is 4 bytes, written as 8 hex characters")
+    return bytes.fromhex(text)
+
+
+def encode_command(
+    mesh_key: bytes,
+    sequence: int,
+    light_id: int,
+    inner: bytes,
+    *,
+    forward: bool = True,
+    command_type: int = COMMAND_TYPE_CONTROL,
+) -> bytes:
+    """Build the advertisement payload for one command."""
+    body = bytearray(4 + len(inner))
+    body[0] = (
+        ((light_id // 256) & 0x0F)
+        | ((command_type & 0x07) << 4)
+        | (0x80 if forward else 0)
+    )
+    body[1] = sequence & 0xFF
+    body[2] = mesh_key[3]
+    body[4:] = inner
+    # Over everything but the checksum byte itself, before any XOR
+    body[3] = sum(body) & 0xFF
+
+    for index in range(4):
+        body[index] ^= DEFAULT_ENCRYPT_KEY[index]
+    for index in range(len(inner)):
+        body[4 + index] ^= mesh_key[index & 3]
+
+    return radio_payload(bytes(body))
+
+
+@dataclass(frozen=True)
+class DecodedCommand:
+    """A command read back out of an advertisement payload."""
+
+    command_type: int
+    forward: bool
+    sequence: int
+    inner: bytes
+
+
+def decode_command(mesh_key: bytes, payload: bytes) -> DecodedCommand | None:
+    """Read a command back out of a payload, or None if it isn't one for this mesh."""
+    header = _radio_header(DEFAULT_ADDRESS)
+    if len(payload) < len(header) + 4 + 2:
+        return None
+    plain = _whiten(payload)
+    if not plain.startswith(header):
+        return None
+    body = bytearray(plain[len(header) : -2])
+    if int.from_bytes(plain[-2:], "little") != _crc16(DEFAULT_ADDRESS, bytes(body)):
+        return None
+
+    for index in range(4):
+        body[index] ^= DEFAULT_ENCRYPT_KEY[index]
+    for index in range(4, len(body)):
+        body[index] ^= mesh_key[(index - 4) & 3]
+
+    checksum = (sum(body) - body[3]) & 0xFF
+    if body[3] != checksum or body[2] != mesh_key[3]:
+        return None
+    return DecodedCommand(
+        command_type=(body[0] >> 4) & 0x07,
+        forward=bool(body[0] & 0x80),
+        sequence=body[1],
+        inner=bytes(body[4:]),
+    )
+
+
+def single_control(light_id: int, light_data: bytes) -> bytes:
+    """Inner payload that sets one bulb.
+
+    light_data is 1 byte (on/off bit and 7-bit brightness, which leaves the bulb's
+    color alone) or 6 bytes (the same, then blue, red, green, warm white, cold white).
+    """
+    if not 1 <= len(light_data) <= MAX_LIGHT_DATA_SIZE:
+        raise ValueError(f"Light data is 1 to {MAX_LIGHT_DATA_SIZE} bytes")
+    inner = bytearray(INNER_SIZE)
+    inner[0] = 0x02 | ((len(light_data) + 1) << 4)
+    inner[1] = light_id & 0xFF
+    inner[2 : 2 + len(light_data)] = light_data
+    return bytes(inner)
+
+
+class CommandEncoder:
+    """Builds commands for one mesh, numbering them as the firmware does."""
+
+    def __init__(self, mesh_key: bytes, sequence: int = 0) -> None:
+        if len(mesh_key) != 4:
+            raise ValueError("The mesh key is 4 bytes")
+        self._mesh_key = mesh_key
+        self._sequence = sequence & 0xFF
+
+    def _next_sequence(self) -> int:
+        sequence = self._sequence
+        self._sequence += 1
+        if self._sequence >= 255:
+            self._sequence = 1
+        return sequence
+
+    def single(self, light_id: int, light_data: bytes) -> bytes:
+        """Payload that sets one bulb."""
+        return encode_command(
+            self._mesh_key,
+            self._next_sequence(),
+            light_id,
+            single_control(light_id, light_data),
+        )

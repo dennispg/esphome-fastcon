@@ -1,0 +1,94 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "FastCon mesh",
+        "description": "Bulbs are reached through an ESPHome device that runs the fastcon component with `bridge: true`.",
+        "data": {
+          "bridge": "Radio bridge",
+          "mesh_key": "Mesh key"
+        },
+        "data_description": {
+          "bridge": "The ESPHome device that sends the commands.",
+          "mesh_key": "8 hex characters, for example 1a2b3c4d. The README explains how to find it."
+        }
+      },
+      "reconfigure": {
+        "title": "FastCon mesh",
+        "data": {
+          "bridge": "Radio bridge",
+          "mesh_key": "Mesh key"
+        },
+        "data_description": {
+          "bridge": "The ESPHome device that sends the commands.",
+          "mesh_key": "8 hex characters, for example 1a2b3c4d."
+        }
+      }
+    },
+    "error": {
+      "invalid_mesh_key": "The mesh key is 4 bytes, written as 8 hex characters."
+    },
+    "abort": {
+      "already_configured": "This mesh is already set up.",
+      "no_bridge": "No radio bridge found. Add `bridge: true` to the fastcon component of an ESPHome device and `custom_services: true` under its `api:`, flash it, and make sure the device is connected to Home Assistant.",
+      "reconfigure_successful": "The mesh was updated."
+    }
+  },
+  "config_subentries": {
+    "light": {
+      "initiate_flow": {
+        "user": "Add light",
+        "reconfigure": "Change light"
+      },
+      "entry_type": "Light",
+      "step": {
+        "user": {
+          "title": "Add a light",
+          "data": {
+            "name": "Name",
+            "light_id": "Light ID",
+            "kind": "Bulb type"
+          },
+          "data_description": {
+            "light_id": "The bulb's number in the mesh, 1 to 255. Bulbs are usually numbered 1, 2, 3 in the order they were added in the app.",
+            "kind": "Which LEDs the bulb has."
+          }
+        },
+        "reconfigure": {
+          "title": "Change a light",
+          "data": {
+            "name": "Name",
+            "light_id": "Light ID",
+            "kind": "Bulb type"
+          },
+          "data_description": {
+            "light_id": "The bulb's number in the mesh, 1 to 255.",
+            "kind": "Which LEDs the bulb has."
+          }
+        }
+      },
+      "error": {
+        "light_id_taken": "Another light in this mesh already uses this ID."
+      },
+      "abort": {
+        "reconfigure_successful": "The light was updated."
+      }
+    }
+  },
+  "selector": {
+    "kind": {
+      "options": {
+        "rgb_cct": "Color, with warm and cold white",
+        "rgb_white": "Color, with a single white",
+        "rgb": "Color only",
+        "cct": "Warm and cold white",
+        "white": "Single white"
+      }
+    }
+  },
+  "exceptions": {
+    "bridge_unavailable": {
+      "message": "The radio bridge {bridge} is not available. Check that the ESPHome device is online."
+    }
+  }
+}

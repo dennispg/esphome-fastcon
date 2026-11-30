@@ -21,6 +21,14 @@ build-backend = "hatchling.build"
 [tool.hatch.build]
 include = ["components/**/*.py", "components/**/*.h", "components/**/*.cpp"]
 
+# Tests for the Home Assistant integration. They need Home Assistant's own Python
+# version, so they run in their own environment:
+#   uv run --no-project --python 3.13 --with pytest-homeassistant-custom-component pytest
+[tool.pytest.ini_options]
+testpaths = ["tests/ha"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+
 [tool.ruff]
 required-version = ">=0.5.0"
 
@@ -39,6 +47,7 @@ ignore = [
     "PLR0912", # Too many branches ({branches} > {max_branches})
     "PLR0913", # Too many arguments to function call ({c_args} > {max_args})
     "PLR0915", # Too many statements ({statements} > {max_statements})
+    "PLR0917", # Too many positional arguments ({c_pos} > {max_pos_args})
     "PLR2004", # Magic value used in comparison, consider replacing {value} with a constant variable
     "PLW2901", # Outer {outer_kind} variable {name} overwritten by inner {inner_kind} target
 ]

@@ -1,0 +1,106 @@
+"""Fixtures for the Home Assistant integration tests."""
+
+from __future__ import annotations
+
+import pytest
+import voluptuous as vol
+from homeassistant.config_entries import ConfigSubentryData
+from homeassistant.core import HomeAssistant, ServiceCall
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.fastcon.const import (
+    CONF_BRIDGE,
+    CONF_KIND,
+    CONF_LIGHT_ID,
+    CONF_MESH_KEY,
+    DOMAIN,
+    KIND_RGB_CCT,
+    SUBENTRY_LIGHT,
+)
+from custom_components.fastcon.protocol import DecodedCommand, decode_command
+
+MESH_KEY = "12345678"
+BRIDGE = "fastcon_bridge"
+SEND_RAW = f"{BRIDGE}_fastcon_send_raw"
+
+
+@pytest.fixture(autouse=True)
+def auto_enable_custom_integrations(enable_custom_integrations):
+    """Let Home Assistant load the integration from custom_components."""
+
+
+class FakeBridge:
+    """Stands in for the ESPHome device: records what it is asked to send."""
+
+    def __init__(self) -> None:
+        self.calls: list[ServiceCall] = []
+
+    def commands(self) -> list[tuple[int, DecodedCommand]]:
+        """Each send as (queue key, decoded command)."""
+        decoded = []
+        for call in self.calls:
+            command = decode_command(
+                bytes.fromhex(MESH_KEY), bytes.fromhex(call.data["data"])
+            )
+            assert command is not None
+            decoded.append((call.data["key"], command))
+        return decoded
+
+    def light_data(self) -> list[str]:
+        """The light data of each single-bulb command, as hex."""
+        result = []
+        for _, command in self.commands():
+            length = (command.inner[0] >> 4) - 1
+            result.append(command.inner[2 : 2 + length].hex())
+        return result
+
+
+def register_bridge(hass: HomeAssistant, name: str = BRIDGE) -> FakeBridge:
+    """Register the action an ESPHome radio bridge would offer."""
+    bridge = FakeBridge()
+
+    async def send_raw(call: ServiceCall) -> None:
+        bridge.calls.append(call)
+
+    hass.services.async_register(
+        "esphome",
+        f"{name}_fastcon_send_raw",
+        send_raw,
+        vol.Schema({vol.Required("key"): int, vol.Required("data"): str}),
+    )
+    return bridge
+
+
+@pytest.fixture
+def bridge(hass: HomeAssistant) -> FakeBridge:
+    return register_bridge(hass)
+
+
+def light_subentry(
+    light_id: int = 1, kind: str = KIND_RGB_CCT, title: str = "Lamp"
+) -> ConfigSubentryData:
+    return ConfigSubentryData(
+        data={CONF_LIGHT_ID: light_id, CONF_KIND: kind},
+        subentry_type=SUBENTRY_LIGHT,
+        title=title,
+        unique_id=str(light_id),
+    )
+
+
+def mesh_entry(*subentries: ConfigSubentryData) -> MockConfigEntry:
+    return MockConfigEntry(
+        domain=DOMAIN,
+        title=f"FastCon ({BRIDGE})",
+        data={CONF_BRIDGE: BRIDGE, CONF_MESH_KEY: MESH_KEY},
+        subentries_data=list(subentries),
+    )
+
+
+async def setup_mesh(
+    hass: HomeAssistant, *subentries: ConfigSubentryData
+) -> MockConfigEntry:
+    entry = mesh_entry(*subentries)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry

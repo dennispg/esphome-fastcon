@@ -1,0 +1,26 @@
+name: Integration
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Home Assistant integration tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Lint
+        run: |
+          uvx ruff check custom_components tests/ha
+          uvx ruff format --check custom_components tests/ha
+
+      # Home Assistant needs its own Python version, so the tests run in their own
+      # environment, not the project's
+      - name: Test
+        run: uv run --no-project --python 3.13 --with pytest-homeassistant-custom-component pytest
