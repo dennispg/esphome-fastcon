@@ -10,6 +10,7 @@ from esphome.components.light.effects import MONOCHROMATIC_EFFECTS, register_eff
 from esphome.components.light.types import LightEffect
 from esphome.const import (
     CONF_EFFECTS,
+    CONF_ID,
     CONF_LIGHT_ID,
     CONF_MODE,
     CONF_NAME,
@@ -17,9 +18,14 @@ from esphome.const import (
     CONF_PLATFORM,
     CONF_SPEED,
 )
-from esphome.core import HexInt
+from esphome.core import CORE, HexInt
 
-from .fastcon_controller import CONF_GROUP_ID, CONF_MESH_KEY, FastconController
+from .fastcon_controller import (
+    CONF_BRIDGE,
+    CONF_GROUP_ID,
+    CONF_MESH_KEY,
+    FastconController,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -236,6 +242,22 @@ async def to_code(config):
     cg.add(var.set_supports_rgb(config[CONF_SUPPORTS_RGB]))
     cg.add(var.set_supports_white(config[CONF_SUPPORTS_WHITE]))
     cg.add(var.set_supports_color_temperature(config[CONF_SUPPORTS_COLOR_TEMPERATURE]))
+
+    # A radio bridge can report its YAML lights to Home Assistant (fastcon_describe),
+    # so they can be imported there. The names only exist here, at build time.
+    if CORE.config.get("fastcon", {}).get(CONF_BRIDGE):
+        cg.add(var.set_describe_name(config.get(CONF_NAME) or str(config[CONF_ID])))
+        for effect in config.get(CONF_EFFECTS, []):
+            if CONF_FASTCON_SCENE in effect:
+                scene = effect[CONF_FASTCON_SCENE]
+                cg.add(
+                    var.add_described_scene(
+                        scene[CONF_NAME],
+                        scene[CONF_MODE] == "flash",
+                        scene[CONF_SPEED],
+                        [HexInt(step) for step in scene[CONF_STEPS]],
+                    )
+                )
 
     if CONF_GROUP_ID in config:
         cg.add(var.set_group_id(config[CONF_GROUP_ID]))

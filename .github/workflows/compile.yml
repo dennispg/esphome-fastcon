@@ -38,7 +38,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        config: [test-arduino, test-esp-idf, test-bridge]
+        config: [test-arduino, test-esp-idf, test-bridge, test-bridge-lights]
         channel: [stable, beta]
     steps:
       - uses: actions/checkout@v4

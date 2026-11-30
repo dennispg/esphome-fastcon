@@ -17,6 +17,7 @@
 #include <esp_gap_ble_api.h>
 #include "esphome/components/light/light_state.h"
 #ifdef USE_FASTCON_BRIDGE
+#include <map>
 #include "esphome/components/api/custom_api_device.h"
 #endif
 #ifdef USE_FASTCON_BRIDGE_RX
@@ -194,6 +195,12 @@ namespace esphome
 #ifdef USE_FASTCON_BRIDGE
             // The fastcon_send_raw action Home Assistant calls: data is the payload as hex
             void on_bridge_send_raw_(int32_t key, std::string data);
+            // The fastcon_describe action Home Assistant calls: reports the lights, groups and
+            // effects declared in the config as esphome.fastcon_config events, each carrying
+            // the caller's request number, and a last one of type "done"
+            void on_bridge_describe_(int32_t request);
+            // The events still to go out, one per loop so they don't crowd the API connection
+            std::deque<std::map<std::string, std::string>> describe_queue_;
 #endif
 #ifdef USE_FASTCON_BRIDGE_RX
             // The fastcon_listen action Home Assistant calls

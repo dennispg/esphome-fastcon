@@ -222,6 +222,70 @@ namespace esphome
             }
             this->send_raw(static_cast<uint32_t>(key), payload);
         }
+
+        void FastconController::on_bridge_describe_(int32_t request)
+        {
+            const std::string request_text = std::to_string(request);
+            auto flag = [](bool value)
+            { return std::string(value ? "1" : "0"); };
+            // What a light and a group have in common
+            auto describe = [&](const char *type, FastconLight *light)
+            {
+                return std::map<std::string, std::string>{
+                    {"request", request_text},
+                    {"type", type},
+                    {"name", light->get_describe_name()},
+                    {"rgb", flag(light->get_supports_rgb())},
+                    {"white", flag(light->get_supports_white())},
+                    {"color_temperature", flag(light->get_supports_color_temperature())},
+                };
+            };
+
+            this->describe_queue_.clear();
+            for (auto *light : this->lights_)
+            {
+                auto event = describe("light", light);
+                event["light_id"] = std::to_string(light->get_light_id());
+                this->describe_queue_.push_back(std::move(event));
+            }
+            for (auto *group : this->groups_)
+            {
+                const std::string group_id = std::to_string(group->get_group_id());
+                std::string members;
+                for (auto *member : group->get_declared_members())
+                {
+                    if (!members.empty())
+                        members += ",";
+                    members += std::to_string(member->get_light_id());
+                }
+                auto event = describe("group", group);
+                event["group_id"] = group_id;
+                event["members"] = members;
+                this->describe_queue_.push_back(std::move(event));
+
+                for (const auto &scene : group->get_described_scenes())
+                {
+                    this->describe_queue_.push_back({
+                        {"request", request_text},
+                        {"type", "effect"},
+                        {"group_id", group_id},
+                        {"name", scene.name},
+                        {"mode", scene.flash ? "flash" : "fade"},
+                        {"speed", std::to_string(scene.speed)},
+                        // One step per byte, as hex
+                        {"steps", vector_to_hex_string(scene.steps)},
+                    });
+                }
+            }
+            this->describe_queue_.push_back({
+                {"request", request_text},
+                {"type", "done"},
+                {"lights", std::to_string(this->lights_.size())},
+                {"groups", std::to_string(this->groups_.size())},
+            });
+            ESP_LOGD(TAG, "Describing %u lights and %u groups", (unsigned) this->lights_.size(),
+                     (unsigned) this->groups_.size());
+        }
 #endif
 
 #ifdef USE_FASTCON_BRIDGE_RX
@@ -377,7 +441,8 @@ namespace esphome
             }
 #ifdef USE_FASTCON_BRIDGE
             this->register_service(&FastconController::on_bridge_send_raw_, "fastcon_send_raw", {"key", "data"});
-            ESP_LOGCONFIG(TAG, "  Radio bridge: on (action fastcon_send_raw)");
+            this->register_service(&FastconController::on_bridge_describe_, "fastcon_describe", {"request"});
+            ESP_LOGCONFIG(TAG, "  Radio bridge: on (actions fastcon_send_raw, fastcon_describe)");
 #endif
 #ifdef USE_FASTCON_BRIDGE_RX
             this->register_service(&FastconController::on_bridge_listen_, "fastcon_listen", {"seconds"});
@@ -457,6 +522,14 @@ namespace esphome
         void FastconController::loop()
         {
             const uint32_t now = millis();
+
+#ifdef USE_FASTCON_BRIDGE
+            if (!this->describe_queue_.empty())
+            {
+                this->fire_homeassistant_event("esphome.fastcon_config", this->describe_queue_.front());
+                this->describe_queue_.pop_front();
+            }
+#endif
 
 #ifdef USE_FASTCON_BRIDGE_RX
             this->listen_loop_(now);

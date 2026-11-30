@@ -181,14 +181,14 @@ async def to_code(config):
 
     if config[CONF_BRIDGE]:
         cg.add_define("USE_FASTCON_BRIDGE")
+        # Events to Home Assistant, without asking for homeassistant_services: true
+        cg.add_define("USE_API_HOMEASSISTANT_SERVICES")
 
         # With a tracker in the config the bridge can also listen: the fastcon_listen
         # action opens a window, and what is heard goes to Home Assistant as events
         tracker_config = CORE.config.get("esp32_ble_tracker")
         if tracker_config is not None:
             cg.add_define("USE_FASTCON_BRIDGE_RX")
-            # Events to Home Assistant, without asking for homeassistant_services: true
-            cg.add_define("USE_API_HOMEASSISTANT_SERVICES")
             await esp32_ble_tracker.register_ble_device(
                 var, {esp32_ble_tracker.CONF_ESP32_BLE_ID: tracker_config[CONF_ID]}
             )
