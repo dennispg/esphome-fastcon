@@ -112,6 +112,26 @@ namespace esphome
             queue_.clear();
         }
 
+        void FastconController::reserve_sequence_block_()
+        {
+            const uint16_t start = this->command_sequence_ == 0 ? 1 : this->command_sequence_;
+            this->command_sequence_ = static_cast<uint8_t>(start);
+            const uint16_t end = start + 32;
+            this->sequence_reservation_end_ = end > 255 ? 256 : end;
+            this->sequence_persisted_ = this->persist_sequence_reservation_();
+        }
+
+        bool FastconController::persist_sequence_reservation_()
+        {
+            const uint8_t saved = static_cast<uint8_t>(this->sequence_reservation_end_ == 256
+                                                              ? 255
+                                                              : this->sequence_reservation_end_ - 1);
+            if (this->sequence_preference_.save(&saved) && global_preferences->sync())
+                return true;
+            ESP_LOGW(TAG, "Could not persist command sequence reservation");
+            return false;
+        }
+
         void FastconController::setup()
         {
             ESP_LOGCONFIG(TAG, "Setting up Fastcon BLE Controller...");
@@ -128,6 +148,16 @@ namespace esphome
                 ESP_LOGCONFIG(TAG, "  TX power: Bluetooth stack default (level %d)",
                               (int) esp_ble_tx_power_get(ESP_BLE_PWR_TYPE_ADV));
             }
+            this->sequence_preference_ = global_preferences->make_preference<uint8_t>(0x53455131, true);
+            uint8_t saved_sequence = 0;
+            if (this->sequence_preference_.load(&saved_sequence) && saved_sequence > 0 && saved_sequence < 255)
+            {
+                this->command_sequence_ = static_cast<uint8_t>(saved_sequence + 1);
+                this->reserve_sequence_block_();
+            }
+            else
+                this->reserve_sequence_block_();
+            this->sequence_initialized_ = true;
             if (this->preference_key_ != 0)
                 this->setup_preferences_();
 #ifdef USE_FASTCON_DISCOVERY
@@ -541,7 +571,20 @@ namespace esphome
 
         std::vector<uint8_t> FastconController::generate_command(uint8_t n, uint32_t light_id_, const std::vector<uint8_t> &data, bool forward)
         {
-            static uint8_t sequence = 0;
+            if (!this->sequence_initialized_)
+            {
+                this->sequence_preference_ = global_preferences->make_preference<uint8_t>(0x53455131, true);
+                uint8_t saved = 0;
+                if (this->sequence_preference_.load(&saved) && saved > 0 && saved < 255)
+                    this->command_sequence_ = static_cast<uint8_t>(saved + 1);
+                this->reserve_sequence_block_();
+                this->sequence_initialized_ = true;
+            }
+            if (this->command_sequence_ == 0 || this->command_sequence_ >= this->sequence_reservation_end_)
+                this->reserve_sequence_block_();
+            if (!this->sequence_persisted_)
+                this->sequence_persisted_ = this->persist_sequence_reservation_();
+            const uint8_t current_sequence = this->command_sequence_++;
 
             // Create command body with header
             std::vector<uint8_t> body(data.size() + 4);
@@ -549,9 +592,7 @@ namespace esphome
 
             // Construct header
             body[0] = (i2 & 0b1111) | ((n & 0b111) << 4) | (forward ? 0x80 : 0);
-            body[1] = sequence++; // Use and increment sequence number
-            if (sequence >= 255)
-                sequence = 1;
+            body[1] = current_sequence; // Use the reserved sequence number
 
             body[2] = this->mesh_key_[3]; // Safe key
 

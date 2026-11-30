@@ -254,6 +254,13 @@ namespace esphome
 
             // Protocol implementation
             std::vector<uint8_t> generate_command(uint8_t n, uint32_t light_id_, const std::vector<uint8_t> &data, bool forward = true);
+            uint8_t command_sequence_{0};
+            uint16_t sequence_reservation_end_{0};
+            ESPPreferenceObject sequence_preference_{};
+            bool sequence_initialized_{false};
+            bool sequence_persisted_{false};
+            void reserve_sequence_block_();
+            bool persist_sequence_reservation_();
 
             std::array<uint8_t, 4> mesh_key_{};
             std::array<uint8_t, 4> configured_key_{};

@@ -1,11 +1,42 @@
 #pragma once
 #include <cstdint>
 #include <cstring>
+#include <cstdlib>
+#include <fstream>
 #include <map>
 #include <vector>
 namespace esphome {
 inline std::map<uint32_t, std::vector<uint8_t>> test_preferences;
 inline bool test_storage_ok = true;
+inline bool test_preferences_loaded = [] {
+    const char *path = std::getenv("FASTCON_TEST_PREFERENCES");
+    if (!path) return true;
+    std::ifstream in(path, std::ios::binary);
+    uint32_t count = 0;
+    if (in.read(reinterpret_cast<char *>(&count), sizeof(count))) {
+        for (uint32_t i = 0; i < count; ++i) {
+            uint32_t key = 0, size = 0;
+            if (!in.read(reinterpret_cast<char *>(&key), sizeof(key)) || !in.read(reinterpret_cast<char *>(&size), sizeof(size))) break;
+            std::vector<uint8_t> bytes(size);
+            if (!in.read(reinterpret_cast<char *>(bytes.data()), size)) break;
+            test_preferences.emplace(key, std::move(bytes));
+        }
+    }
+    return true;
+}();
+inline void test_flush_preferences() {
+    const char *path = std::getenv("FASTCON_TEST_PREFERENCES");
+    if (!path) return;
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    const uint32_t count = static_cast<uint32_t>(test_preferences.size());
+    out.write(reinterpret_cast<const char *>(&count), sizeof(count));
+    for (const auto &entry : test_preferences) {
+        const uint32_t size = static_cast<uint32_t>(entry.second.size());
+        out.write(reinterpret_cast<const char *>(&entry.first), sizeof(entry.first));
+        out.write(reinterpret_cast<const char *>(&size), sizeof(size));
+        out.write(reinterpret_cast<const char *>(entry.second.data()), size);
+    }
+}
 class ESPPreferenceObject {
 public:
     uint32_t key = 0;
@@ -19,6 +50,7 @@ public:
         if (!test_storage_ok) return false;
         const auto *bytes = reinterpret_cast<const uint8_t *>(value);
         test_preferences[key] = {bytes, bytes + sizeof(T)};
+        test_flush_preferences();
         return true;
     }
 };

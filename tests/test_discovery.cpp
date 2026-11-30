@@ -1,4 +1,6 @@
 #include <cassert>
+#include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include "fastcon_controller.h"
 #include "fastcon_light.h"
@@ -11,6 +13,7 @@ class TestController : public FastconController
 {
 public:
     using FastconController::discovery_;
+    using FastconController::generate_command;
     using FastconController::mesh_key_;
     using FastconController::probe_id_;
     using FastconController::discovery_io_;
@@ -104,6 +107,171 @@ static void prepare(TestController &controller, esp32_ble_tracker::ESP32BLETrack
     controller.set_preference_key(1);
     controller.set_discovery(&tracker, max, timeout);
     controller.setup();
+}
+
+static std::vector<uint8_t> decode_control(const std::vector<uint8_t> &packet);
+
+// The command sequence is body[1] of the advertised tail: whitened and
+// factory-keyed, at offset 7 (3 magic + 3 address + 1). decode_control starts
+// at body[4] and cannot see it.
+static uint8_t sequence_of(const std::vector<uint8_t> &packet)
+{
+    std::vector<uint8_t> rf(15, 0);
+    rf.insert(rf.end(), packet.begin(), packet.end());
+    WhiteningContext ctx;
+    whitening_init(0x25, ctx);
+    whitening_encode(rf, ctx);
+    return rf[22] ^ DEFAULT_ENCRYPT_KEY[1];
+}
+
+// Unique per-run scratch directory so concurrent test runs cannot collide.
+static std::string sequence_test_dir()
+{
+    char template_path[] = "/tmp/fastcon-seq-XXXXXX";
+    const char *dir = mkdtemp(template_path);
+    assert(dir != nullptr);
+    return std::string(dir);
+}
+
+static void check_sequence_resumed(uint8_t seq, uint8_t first, uint8_t second, const char *message)
+{
+    // Past the whole recorded window, not merely different from two values.
+    assert(seq != first && seq != second && seq > second && message);
+}
+
+static void sequence_child_phase2(uint8_t first, uint8_t second, const char *message)
+{
+    TestController controller;
+    controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    const uint8_t seq = sequence_of(controller.generate_command(1, 1, {0x22, 1, 0xff}));
+    check_sequence_resumed(seq, first, second, message);
+}
+
+static void test_sequence_reboot_phase2()
+{
+    const char *path = std::getenv("FASTCON_SEQUENCE_STATE");
+    assert(path != nullptr);
+    std::ifstream state(path, std::ios::binary);
+    uint8_t first = 0, second = 0;
+    assert(state.read(reinterpret_cast<char *>(&first), 1) && state.read(reinterpret_cast<char *>(&second), 1));
+    sequence_child_phase2(first, second, "command sequence reused across reboot");
+}
+
+static void test_sequence_save_failure_phase2()
+{
+    const char *path = std::getenv("FASTCON_SEQUENCE_STATE");
+    assert(path != nullptr);
+    std::ifstream state(path, std::ios::binary);
+    uint8_t first = 0, second = 0;
+    assert(state.read(reinterpret_cast<char *>(&first), 1) && state.read(reinterpret_cast<char *>(&second), 1));
+    sequence_child_phase2(first, second, "unpersisted reservation block was reused across reboot");
+}
+
+static void test_sequence_reboot(const char *executable)
+{
+    const std::string dir = sequence_test_dir();
+    const std::string store = dir + "/sequence.preferences";
+    const std::string state = dir + "/sequence.state";
+    setenv("FASTCON_TEST_PREFERENCES", store.c_str(), 1);
+    setenv("FASTCON_SEQUENCE_STATE", state.c_str(), 1);
+    test_preferences.clear();
+    std::remove(store.c_str());
+    TestController controller;
+    controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    const uint8_t a = sequence_of(controller.generate_command(1, 1, {0x22, 1, 0xff}));
+    const uint8_t b = sequence_of(controller.generate_command(1, 1, {0x22, 1, 0xff}));
+    {
+        std::ofstream out(state, std::ios::binary);
+        assert(out);
+        out.put(static_cast<char>(a));
+        out.put(static_cast<char>(b));
+        out.close();
+        assert(out);
+    }
+    const std::string command = std::string("FASTCON_TEST_PREFERENCES=") + store + " FASTCON_SEQUENCE_STATE=" + state +
+                                " " + executable + " sequence-phase2";
+    assert(std::system(command.c_str()) == 0);
+    std::remove(store.c_str());
+    std::remove(state.c_str());
+}
+
+static void test_sequence_save_failure(const char *executable)
+{
+    // The first command's reservation save hits a (transient) NVS failure; the
+    // retry before the next command must persist the block so a reboot resumes
+    // past it instead of reusing it.
+    const std::string dir = sequence_test_dir();
+    const std::string store = dir + "/sequence.preferences";
+    const std::string state = dir + "/sequence.state";
+    setenv("FASTCON_TEST_PREFERENCES", store.c_str(), 1);
+    setenv("FASTCON_SEQUENCE_STATE", state.c_str(), 1);
+    test_preferences.clear();
+    std::remove(store.c_str());
+    test_storage_ok = false;
+    TestController controller;
+    controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    const uint8_t a = sequence_of(controller.generate_command(1, 1, {0x22, 1, 0xff}));
+    test_storage_ok = true;
+    const uint8_t b = sequence_of(controller.generate_command(1, 1, {0x22, 1, 0xff}));
+    {
+        std::ofstream out(state, std::ios::binary);
+        assert(out);
+        out.put(static_cast<char>(a));
+        out.put(static_cast<char>(b));
+        out.close();
+        assert(out);
+    }
+    const std::string command = std::string("FASTCON_TEST_PREFERENCES=") + store + " FASTCON_SEQUENCE_STATE=" + state +
+                                " " + executable + " sequence-save-failure";
+    assert(std::system(command.c_str()) == 0);
+    std::remove(store.c_str());
+    std::remove(state.c_str());
+}
+
+static void test_sequence_invalid_store()
+{
+    // Missing, zero, 255 (the reservation-end encoding), and wrong-size values
+    // all fall back to a fresh reservation starting at 1.
+    struct Case
+    {
+        uint8_t value;
+        bool present;
+        bool one_byte;
+    };
+    const Case cases[] = {
+        {0, false, true},
+        {0, true, true},
+        {255, true, true},
+        {7, true, false},
+    };
+    for (const Case &c : cases)
+    {
+        const std::string dir = sequence_test_dir();
+        setenv("FASTCON_TEST_PREFERENCES", (dir + "/sequence.preferences").c_str(), 1);
+        test_preferences.clear();
+        if (c.present)
+            test_preferences[0x53455131] = c.one_byte ? std::vector<uint8_t>{c.value}
+                                                      : std::vector<uint8_t>{c.value, 0xab};
+        TestController controller;
+        controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+        assert(sequence_of(controller.generate_command(1, 1, {0x22, 1, 0xff})) == 1);
+    }
+}
+
+static void test_sequence_block_exhaustion()
+{
+    // A continuous run consumes the reservation in order and re-reserves a
+    // fresh block at the end without a gap; the persisted value tracks it.
+    const std::string dir = sequence_test_dir();
+    setenv("FASTCON_TEST_PREFERENCES", (dir + "/sequence.preferences").c_str(), 1);
+    test_preferences.clear();
+    TestController controller;
+    controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    for (int i = 0; i < 34; i++)
+        assert(sequence_of(controller.generate_command(1, 1, {0x22, 1, 0xff})) == static_cast<uint8_t>(i + 1));
+    uint8_t stored = 0;
+    auto preference = global_preferences->make_preference<uint8_t>(0x53455131, false);
+    assert(preference.load(&stored) && stored == 64);
 }
 
 static void test_restored_slot_conflicts_with_explicit_light()
@@ -918,9 +1086,17 @@ static void test_rejected_key_preserves_factory_retry()
 
 int main(int argc, char **argv)
 {
+    if (argc == 1) {
+        test_sequence_reboot(argv[0]);
+        test_sequence_save_failure(argv[0]);
+        test_sequence_invalid_store();
+        test_sequence_block_exhaustion();
+    }
     if (argc > 1) {
         const std::string which(argv[1]);
-        if (which == "done-failure") test_done_telemetry_failure_keeps_heartbeats();
+        if (which == "sequence-phase2") test_sequence_reboot_phase2();
+        else if (which == "sequence-save-failure") test_sequence_save_failure_phase2();
+        else if (which == "done-failure") test_done_telemetry_failure_keeps_heartbeats();
         else if (which == "multi-id") test_multiple_ids_in_one_scan();
         else if (which == "on-air") test_on_air_state();
         else if (which == "fresh-telemetry") test_fresh_done_keeps_passive_telemetry();
