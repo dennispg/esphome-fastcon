@@ -2,11 +2,31 @@ import esphome.codegen as cg
 import esphome.config_validation as cv
 import esphome.final_validate as fv
 from esphome import automation
-from esphome.components import esp32_ble, esp32_ble_tracker, light
-from esphome.const import CONF_ID, CONF_LIGHT_ID
+from esphome.components import button, esp32_ble, esp32_ble_tracker, light, text_sensor
+from esphome.const import (
+    CONF_DISABLED_BY_DEFAULT,
+    CONF_ENTITY_CATEGORY,
+    CONF_ID,
+    CONF_ICON,
+    CONF_LIGHT_ID,
+    CONF_NAME,
+    ENTITY_CATEGORY_CONFIG,
+    ENTITY_CATEGORY_DIAGNOSTIC,
+)
 from esphome.core import CORE
 
 DEPENDENCIES = ["esp32_ble"]
+
+
+def auto_load(config):
+    # The pairing-state entities only exist in discovery (mesh_key: auto) builds;
+    # loading their components gives the firmware the C++ headers and symbols.
+    if config.get(CONF_MESH_KEY) == "auto":
+        return ["button", "text_sensor"]
+    return []
+
+
+AUTO_LOAD = auto_load
 
 CONF_MESH_KEY = "mesh_key"
 CONF_DISCOVERY = "discovery"
@@ -73,6 +93,16 @@ SetMeshKeyAction = fastcon_ns.class_(
 AssignMembersAction = fastcon_ns.class_(
     "AssignMembersAction", automation.Action, cg.Parented.template(FastconController)
 )
+# Operational entities, created automatically in discovery (mesh_key: auto) builds.
+FastconMacSensor = fastcon_ns.class_(
+    "FastconMacSensor", text_sensor.TextSensor, cg.PollingComponent
+)
+FastconKeySensor = fastcon_ns.class_(
+    "FastconKeySensor", text_sensor.TextSensor, cg.PollingComponent
+)
+FastconClearPairingButton = fastcon_ns.class_(
+    "FastconClearPairingButton", button.Button
+)
 
 
 def validate_action_key(value):
@@ -95,12 +125,30 @@ def validate_queue_size(config):
 
 
 def validate_discovery(config):
-    if config[CONF_MESH_KEY] == "auto":
-        config[CONF_DISCOVERY] = DISCOVERY_SCHEMA(config.get(CONF_DISCOVERY, {}))
-    elif CONF_DISCOVERY in config:
-        raise cv.Invalid("discovery requires mesh_key: auto", [CONF_DISCOVERY])
+    if config[CONF_MESH_KEY] != "auto":
+        if CONF_DISCOVERY in config:
+            raise cv.Invalid("discovery requires mesh_key: auto", [CONF_DISCOVERY])
+        return config
+    # A present discovery block was already validated by the schema above;
+    # re-running it would hand already-resolved ID objects back to declare_id.
+    if CONF_DISCOVERY not in config:
+        config[CONF_DISCOVERY] = DISCOVERY_SCHEMA({})
     return config
 
+
+CONF_MAC_SENSOR = "mac_sensor"
+CONF_KEY_SENSOR = "key_sensor"
+CONF_CLEAR_PAIRING = "clear_pairing"
+
+# Operational entity ids for discovery builds. They get auto-generated names; the
+# keys exist so a user can pin an id without adding a visible option.
+DISCOVERY_ENTITY_SCHEMA = cv.Schema(
+    {
+        cv.GenerateID(CONF_MAC_SENSOR): cv.declare_id(FastconMacSensor),
+        cv.GenerateID(CONF_KEY_SENSOR): cv.declare_id(FastconKeySensor),
+        cv.GenerateID(CONF_CLEAR_PAIRING): cv.declare_id(FastconClearPairingButton),
+    }
+)
 
 DISCOVERY_SCHEMA = cv.Schema(
     {
@@ -111,7 +159,7 @@ DISCOVERY_SCHEMA = cv.Schema(
             esp32_ble_tracker.ESP32BLETracker
         ),
     }
-)
+).extend(DISCOVERY_ENTITY_SCHEMA.schema)
 
 
 def final_validate_discovery(config):
@@ -185,6 +233,48 @@ async def to_code(config):
         cg.add(var.set_preference_key(cg.RawExpression(
             f'fnv1_hash("fastcon.discovery.{config[CONF_ID]}")'
         )))
+        # Operational entities: pairing visibility and reset, discovery builds only.
+        mac_sensor = cg.new_Pvariable(discovery[CONF_MAC_SENSOR])
+        await cg.register_component(mac_sensor, {})
+        await text_sensor.register_text_sensor(
+            mac_sensor,
+            {
+                CONF_ID: discovery[CONF_MAC_SENSOR],
+                CONF_NAME: "Paired Lights",
+                CONF_ICON: "mdi:lan-connect",
+                CONF_ENTITY_CATEGORY: ENTITY_CATEGORY_DIAGNOSTIC,
+                CONF_DISABLED_BY_DEFAULT: False,
+            },
+        )
+        cg.add(mac_sensor.set_controller(var))
+        # The controller's save hook pushes record changes to these sensors.
+        cg.add(var.set_mac_sensor(mac_sensor))
+        key_sensor = cg.new_Pvariable(discovery[CONF_KEY_SENSOR])
+        await cg.register_component(key_sensor, {})
+        await text_sensor.register_text_sensor(
+            key_sensor,
+            {
+                CONF_ID: discovery[CONF_KEY_SENSOR],
+                CONF_NAME: "Mesh Key",
+                CONF_ICON: "mdi:key-variant",
+                CONF_ENTITY_CATEGORY: ENTITY_CATEGORY_DIAGNOSTIC,
+                CONF_DISABLED_BY_DEFAULT: False,
+            },
+        )
+        cg.add(key_sensor.set_controller(var))
+        cg.add(var.set_key_sensor(key_sensor))
+        clear_pairing = cg.new_Pvariable(discovery[CONF_CLEAR_PAIRING])
+        await button.register_button(
+            clear_pairing,
+            {
+                CONF_ID: discovery[CONF_CLEAR_PAIRING],
+                CONF_NAME: "Clear Pairing",
+                CONF_ICON: "mdi:link-off",
+                CONF_ENTITY_CATEGORY: ENTITY_CATEGORY_CONFIG,
+                CONF_DISABLED_BY_DEFAULT: False,
+            },
+        )
+        cg.add(clear_pairing.set_controller(var))
     else:
         tracker = CORE.config.get("esp32_ble_tracker")
         if tracker is not None:

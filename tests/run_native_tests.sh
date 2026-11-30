@@ -19,6 +19,10 @@ printf 'Protocol tests passed\n'
 "$BUILD/explicit-tracker"
 "$CXX" "${FLAGS[@]}" -DUSE_ESP32_BLE_TRACKER -DUSE_FASTCON_DISCOVERY tests/test_explicit_tracker.cpp components/fastcon/*.cpp -o "$BUILD/mixed-tracker"
 "$BUILD/mixed-tracker"
+cp -R tests/stubs "$BUILD/explicit-stubs"
+rm -rf "$BUILD/explicit-stubs/esphome/components/text_sensor" "$BUILD/explicit-stubs/esphome/components/button"
+"$CXX" -std=c++17 -Wall -Wextra -Werror -I"$BUILD/explicit-stubs" -Icomponents/fastcon -fsyntax-only components/fastcon/fastcon_discovery_entity.cpp
+printf 'Explicit-key include-guard check passed\n'
 "$CXX" "${FLAGS[@]}" -fsyntax-only components/fastcon/*.cpp
 printf 'Explicit-key C++ syntax check passed (ESPHome/BLE test adapters)\n'
 if [[ "${FASTCON_SANITIZE:-0}" == 1 ]]; then

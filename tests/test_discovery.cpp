@@ -1,8 +1,11 @@
 #include <cassert>
 #include <cstdlib>
+#include <cstdio>
 #include <fstream>
 #include <iostream>
+#include <unistd.h>
 #include "fastcon_controller.h"
+#include "fastcon_discovery_entity.h"
 #include "fastcon_light.h"
 #include "protocol.h"
 
@@ -1114,6 +1117,181 @@ static void test_rejected_key_preserves_factory_retry()
     assert(rejected == control);
 }
 
+static std::string discovery_entity_test_dir()
+{
+    const char *tmpdir = getenv("TMPDIR");
+    std::string template_path = (tmpdir != nullptr && *tmpdir != '\0') ? tmpdir : "/tmp";
+    if (template_path.back() != '/')
+        template_path += '/';
+    template_path += "fastcon-entity-XXXXXX";
+    const char *dir = mkdtemp(&template_path[0]);
+    assert(dir != nullptr);
+    return std::string(dir);
+}
+
+static void test_discovery_entities_restore_clear_repair()
+{
+    const std::string dir = discovery_entity_test_dir();
+    const std::string store = dir + "/entities.preferences";
+    setenv("FASTCON_TEST_PREFERENCES", store.c_str(), 1);
+    test_preferences.clear();
+    test_advertisements.clear();
+
+    // Restore a record: two claimed bulbs under a known synthetic key.
+    DiscoveryRecord seeded;
+    seeded.key = {0x31, 0x32, 0x33, 0x34};
+    seeded.phase = DiscoveryPhase::DONE;
+    seeded.count = 2;
+    seeded.key_known = 1;
+    seeded.bulbs[0].light_id = 1;
+    seeded.bulbs[0].claimed = 1;
+    seeded.bulbs[0].did = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66};
+    seeded.bulbs[0].mac = 0x112233445566;
+    seeded.bulbs[1].light_id = 2;
+    seeded.bulbs[1].claimed = 1;
+    seeded.bulbs[1].did = {0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc};
+    seeded.bulbs[1].mac = 0x778899aabbcc;
+    global_preferences->make_preference<DiscoveryRecord>(1, true).save(&seeded);
+
+    TestController controller;
+    esp32_ble_tracker::ESP32BLETracker tracker;
+    FastconLight slot(0);
+    slot.set_slot(1);
+    slot.set_controller(&controller);
+    controller.register_light(&slot);
+    prepare(controller, tracker, 2);
+    assert(controller.ready() && controller.discovery_.count == 2);
+    assert(slot.get_light_id() == 1); // slot bound to the restored bulb
+
+    FastconMacSensor mac_sensor;
+    FastconKeySensor key_sensor;
+    FastconClearPairingButton clear_button;
+    mac_sensor.set_controller(&controller);
+    key_sensor.set_controller(&controller);
+    clear_button.set_controller(&controller);
+    controller.set_mac_sensor(&mac_sensor);
+    controller.set_key_sensor(&key_sensor);
+
+    // The slow polling fallback derives the restored state.
+    mac_sensor.refresh();
+    key_sensor.refresh();
+    assert(mac_sensor.state == "1: 11:22:33:44:55:66 (claimed)\n2: 77:88:99:aa:bb:cc (claimed)");
+    assert(key_sensor.state == "31323334");
+
+    // The press clears the record and pushes the new state without any polling.
+    clear_button.press();
+    assert(controller.discovery_.count == 0 && controller.discovery_.key_known == 0 &&
+           controller.discovery_.phase == DiscoveryPhase::FACTORY);
+    assert(slot.get_light_id() == 0); // slot unbound; heartbeat adoption no-ops
+    assert(mac_sensor.state.empty());
+    assert(key_sensor.state == "unknown");
+
+    // The cleared record is visible in the file-backed preference store.
+    {
+        std::ifstream in(store, std::ios::binary);
+        uint32_t entries = 0;
+        in.read(reinterpret_cast<char *>(&entries), sizeof(entries));
+        bool cleared_record_found = false;
+        for (uint32_t i = 0; i < entries; i++)
+        {
+            uint32_t key = 0, size = 0;
+            in.read(reinterpret_cast<char *>(&key), sizeof(key));
+            in.read(reinterpret_cast<char *>(&size), sizeof(size));
+            std::vector<uint8_t> payload(size);
+            in.read(reinterpret_cast<char *>(payload.data()), size);
+            if (key != 1 || size != sizeof(DiscoveryRecord))
+                continue;
+            cleared_record_found = true;
+            // DiscoveryRecord: version@0 key@4 configured_key@8 candidate@12 phase@14 count@15 key_known@16
+            assert(payload[14] == 0 && payload[15] == 0 && payload[16] == 0);
+        }
+        assert(in && cleared_record_found);
+    }
+
+    // A factory identity is claimed again under the fresh key (full re-pair loop).
+    const std::vector<uint8_t> factory{0x4e, 1, 2, 3, 0xe8, 0x70, 0x72, 0xf2, 0xe7, 0x70,
+                                        0x2a, 0xa8, DEFAULT_ENCRYPT_KEY[0], DEFAULT_ENCRYPT_KEY[1],
+                                        DEFAULT_ENCRYPT_KEY[2], DEFAULT_ENCRYPT_KEY[3]};
+    test_advertisements.clear();
+    round(controller, tracker, factory);
+    assert(controller.discovery_.count == 1 && controller.discovery_.bulbs[0].light_id == 1 &&
+           !controller.discovery_.bulbs[0].claimed);
+    assert(mac_sensor.state == "1: 00:00:00:00:00:01 (pending)");
+    round(controller, tracker, heartbeat(controller.mesh_key_, 1));
+    // One claimed bulb with max_lights_ = 2 keeps the factory phase open until the
+    // window expires; the claim itself is what re-pairing requires.
+    assert(controller.discovery_.bulbs[0].claimed && controller.discovery_.key_known == 1 &&
+           slot.get_light_id() == 1);
+    assert(mac_sensor.state == "1: 00:00:00:00:00:01 (claimed)");
+    char expected_key[9];
+    snprintf(expected_key, sizeof(expected_key), "%02x%02x%02x%02x", controller.mesh_key_[0],
+             controller.mesh_key_[1], controller.mesh_key_[2], controller.mesh_key_[3]);
+    assert(key_sensor.state == expected_key);
+
+    unsetenv("FASTCON_TEST_PREFERENCES");
+    test_preferences.clear();
+    std::remove(store.c_str());
+    rmdir(dir.c_str());
+}
+
+static void test_clear_pairing_keeps_runtime_override_key()
+{
+    test_preferences.clear();
+    test_advertisements.clear();
+    TestController controller;
+    esp32_ble_tracker::ESP32BLETracker tracker;
+    FastconLight slot(0);
+    slot.set_slot(1);
+    slot.set_controller(&controller);
+    controller.register_light(&slot);
+    prepare(controller, tracker, 2);
+    const std::vector<uint8_t> factory{0x4e, 1, 2, 3, 0xe8, 0x70, 0x72, 0xf2, 0xe7, 0x70,
+                                        0x2a, 0xa8, DEFAULT_ENCRYPT_KEY[0], DEFAULT_ENCRYPT_KEY[1],
+                                        DEFAULT_ENCRYPT_KEY[2], DEFAULT_ENCRYPT_KEY[3]};
+    round(controller, tracker, factory);
+    round(controller, tracker, heartbeat(controller.mesh_key_, 1));
+    assert(controller.discovery_.count == 1 && controller.discovery_.bulbs[0].claimed &&
+           controller.discovery_.key_known == 1);
+
+    // A configured key becomes the runtime override.
+    const std::array<uint8_t, 4> configured{0x31, 0x32, 0x33, 0x34};
+    assert(controller.apply_mesh_key("31323334"));
+    assert(controller.discovery_.runtime_override == 1 && controller.discovery_.key_known == 1 &&
+           controller.discovery_.phase == DiscoveryPhase::ENUMERATE);
+
+    FastconMacSensor mac_sensor;
+    FastconKeySensor key_sensor;
+    FastconClearPairingButton clear_button;
+    mac_sensor.set_controller(&controller);
+    key_sensor.set_controller(&controller);
+    clear_button.set_controller(&controller);
+    controller.set_mac_sensor(&mac_sensor);
+    controller.set_key_sensor(&key_sensor);
+    mac_sensor.refresh();
+    key_sensor.refresh();
+    assert(mac_sensor.state.empty()); // apply_mesh_key already cleared the bulbs
+    assert(key_sensor.state == "31323334");
+
+    // The clear keeps the configured key and re-enumerates under it.
+    clear_button.press();
+    assert(controller.discovery_.count == 0 && controller.discovery_.candidate == 0);
+    assert(controller.discovery_.key == configured);
+    assert(controller.discovery_.key_known == 1 && controller.discovery_.runtime_override == 1);
+    assert(controller.discovery_.phase == DiscoveryPhase::ENUMERATE);
+    assert(controller.mesh_key_ == configured);
+    assert(mac_sensor.state.empty());
+    assert(key_sensor.state == "31323334"); // key unchanged: no state churn
+
+    // Re-enumeration under the kept key re-claims the bulb.
+    test_advertisements.clear();
+    round(controller, tracker, heartbeat(configured, 1));
+    assert(controller.discovery_.count == 1 && controller.discovery_.bulbs[0].claimed &&
+           slot.get_light_id() == 1);
+    assert(controller.discovery_.key == configured && controller.mesh_key_ == configured);
+    assert(mac_sensor.state == "1: 00:00:00:00:00:01 (claimed)");
+    assert(key_sensor.state == "31323334");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 1) {
@@ -1123,6 +1301,8 @@ int main(int argc, char **argv)
         test_sequence_block_exhaustion();
         test_brmesh_advertisement_framing();
         test_short_and_group_on_bytes();
+        test_discovery_entities_restore_clear_repair();
+        test_clear_pairing_keeps_runtime_override_key();
     }
     if (argc > 1) {
         const std::string which(argv[1]);

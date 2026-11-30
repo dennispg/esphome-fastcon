@@ -3,6 +3,9 @@
 #include "fastcon_controller.h"
 #include "fastcon_light.h"
 #include "protocol.h"
+#ifdef USE_FASTCON_DISCOVERY
+#include "fastcon_discovery_entity.h"
+#endif
 
 namespace esphome
 {
@@ -30,6 +33,14 @@ namespace esphome
                 ESP_LOGW(TAG, "Could not persist discovery; stopping before sending further key changes");
                 return false;
             }
+            // Push the record to the operational sensors so they track changes without
+            // waiting for their slow polling fallback.
+#ifdef USE_FASTCON_DISCOVERY
+            if (this->mac_sensor_ != nullptr)
+                this->mac_sensor_->refresh();
+            if (this->key_sensor_ != nullptr)
+                this->key_sensor_->refresh();
+#endif
             return true;
         }
 
@@ -149,6 +160,68 @@ namespace esphome
                 ESP_LOGI(TAG, "Factory scan: power-cycle unclaimed bulbs now (%us)", (unsigned) (this->scan_timeout_ms_ / 1000));
             if (this->discovery_.phase == DiscoveryPhase::FAILED)
                 this->finish_discovery_();
+        }
+
+        // Empties the pairing state (memory and preference) and re-enters discovery:
+        // keep a configured runtime-override key and re-enumerate under it, otherwise
+        // re-seed a fresh factory key and open a new factory window. Slot bindings are
+        // cleared. The bulbs' own NVRAM is untouched, so a bulb that keeps a non-factory
+        // key re-pairs only via the recovery sweep or a power-cycle in the factory window.
+        void FastconController::clear_pairing()
+        {
+            if (this->discovery_.runtime_override != 0)
+            {
+                // The key comes from configuration, not discovery: keep it.
+                this->discovery_.phase = DiscoveryPhase::ENUMERATE;
+            }
+            else
+            {
+                const uint32_t random = random_uint32();
+                for (size_t i = 0; i < 4; i++)
+                    this->discovery_.key[i] = (random >> (8 * i)) & 0xff;
+                this->discovery_.configured_key = this->configured_key_;
+                this->discovery_.key_known = 0;
+                this->discovery_.runtime_override = 0;
+                this->discovery_.phase = DiscoveryPhase::FACTORY;
+            }
+            this->discovery_.bulbs = {};
+            this->discovery_.count = 0;
+            this->discovery_.candidate = 0;
+            this->factory_seen_ = {};
+            this->probe_next_ = {};
+            this->restored_pending_ = {};
+            this->repair_seen_ = {};
+            this->repair_attempts_ = {};
+            this->slot_conflict_warned_ = {};
+            this->clear_queue();
+            this->mesh_key_ = this->discovery_.key;
+            this->discovery_stopped_ = false;
+            this->discovery_failed_ = false;
+            this->failure_reported_ = false;
+            this->probe_id_ = 1;
+            this->heartbeat_seen_ = false;
+            this->mesh_key_confirmed_ = false;
+            this->factory_round_ = 0;
+            this->recovery_wake_round_ = false;
+            this->recovery_wake_sent_ = false;
+            this->pending_index_ = 0;
+            if (this->discovery_.phase == DiscoveryPhase::FACTORY)
+                this->discovery_started_ = millis();
+            this->discovery_io_started_ = millis();
+            this->discovery_retry_started_ = millis();
+            this->bind_slots_();
+            if (this->discovery_io_ == DiscoveryIO::SCAN || this->discovery_io_ == DiscoveryIO::STOPPING)
+                this->restart_discovery_ = true;
+            else
+                this->discovery_io_ = DiscoveryIO::SEND;
+            if (!this->save_discovery_())
+                this->discovery_failed_ = true;
+            if (this->discovery_failed_)
+                ESP_LOGW(TAG, "Pairing state cleared in memory; the durable record was not updated");
+            else
+                ESP_LOGI(TAG, "Pairing state cleared; %s",
+                         this->discovery_.phase == DiscoveryPhase::FACTORY ?
+                         "re-entering the factory window" : "re-enumerating under the configured mesh key");
         }
 
         void FastconController::bind_slots_()

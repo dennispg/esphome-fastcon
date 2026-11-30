@@ -27,6 +27,10 @@ namespace esphome
     namespace fastcon
     {
         class FastconLight;
+#ifdef USE_FASTCON_DISCOVERY
+        class FastconMacSensor;
+        class FastconKeySensor;
+#endif
 
         class FastconController : public Component
 #if defined(USE_FASTCON_DISCOVERY) || defined(USE_ESP32_BLE_TRACKER)
@@ -38,6 +42,12 @@ namespace esphome
 
             void set_preference_key(uint32_t key) { preference_key_ = key; }
             bool apply_mesh_key(const std::string &key);
+#ifdef USE_FASTCON_DISCOVERY
+            const DiscoveryRecord &discovery_record() const { return discovery_; }
+            void clear_pairing();
+            void set_mac_sensor(FastconMacSensor *sensor) { mac_sensor_ = sensor; }
+            void set_key_sensor(FastconKeySensor *sensor) { key_sensor_ = sensor; }
+#endif
             bool ready() const
             {
 #ifdef USE_FASTCON_DISCOVERY
@@ -155,6 +165,8 @@ namespace esphome
             bool save_discovery_();
 #ifdef USE_FASTCON_DISCOVERY
             enum class DiscoveryIO { SEND, DRAIN, SCAN, STOPPING, REST };
+            FastconMacSensor *mac_sensor_{nullptr};
+            FastconKeySensor *key_sensor_{nullptr};
             esp32_ble_tracker::ESP32BLETracker *tracker_{nullptr};
             DiscoveryIO discovery_io_{DiscoveryIO::SEND};
             uint8_t max_lights_{4};

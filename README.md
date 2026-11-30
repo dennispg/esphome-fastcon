@@ -362,6 +362,12 @@ The API action appears in Home Assistant's device actions (enable user-defined a
 
 In explicit-key configurations, runtime overrides persist when the action is configured and the compiled key is unchanged. Reflashing with a different explicit key takes precedence; configurations without this new action retain the original explicit-key boot/control behavior.
 
+### Inspecting and clearing pairing state
+
+Discovery builds create three entities automatically (no YAML edits): a diagnostic text sensor listing every recorded bulb (light number, MAC, claimed/pending), a diagnostic text sensor showing the shared mesh key as eight lowercase hex characters (or `unknown` while no key is confirmed), and a "Clear Pairing" button. The sensors update immediately when the record changes and re-derive on a slow polling fallback.
+
+Pressing the button empties the controller's pairing state (memory and stored record), unbinds all slots, and re-enters discovery without a restart or reflash: with a configured runtime-override key it re-enumerates under that key, otherwise it opens a fresh factory window with a new random key. The button only resets the controller side: it does not clear the bulbs' own NVRAM. A bulb that keeps a non-factory key re-pairs only via the recovery sweep (app-style keys) or a power-cycle during the factory boot window.
+
 ### Software tests
 
 Run `bash tests/run_native_tests.sh` for codec vectors, the discovery state machine with ESPHome/BLE test adapters, and discovery-disabled C++ syntax checks. Use `FASTCON_SANITIZE=1 bash tests/run_native_tests.sh` to exercise the same native tests under AddressSanitizer/UBSan. With ESPHome installed, run `python tests/test_config.py` and `esphome config tests/test-arduino-discovery.yaml` (also the ESP-IDF twin and existing explicit-key configurations). CI cross-compiles all four configs against stable and beta ESPHome. These checks do not exercise an ESP32 radio, real NVS or physical bulbs.
