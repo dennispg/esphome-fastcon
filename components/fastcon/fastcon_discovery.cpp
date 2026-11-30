@@ -496,8 +496,6 @@ namespace esphome
             }
             else if (this->discovery_.phase == DiscoveryPhase::RECOVERY)
             {
-                if (this->recovery_wake_round_)
-                    return;
                 if (this->heartbeat_seen_)
                 {
                     this->discovery_.key = this->mesh_key_;
@@ -508,7 +506,7 @@ namespace esphome
                     if (!this->save_discovery_())
                         this->discovery_failed_ = true;
                 }
-                else
+                else if (!this->recovery_wake_round_)
                 {
                     this->discovery_.candidate++;
                     this->recovery_wake_sent_ = false;

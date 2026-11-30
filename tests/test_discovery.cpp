@@ -781,6 +781,38 @@ static void test_multiple_ids_in_one_scan()
     assert(saved.bulbs[1].claimed && saved.bulbs[1].light_id == 2 && saved.bulbs[1].mac == mac2);
 }
 
+static void test_recovery_wake_heartbeat_enumerates()
+{
+    test_preferences.clear();
+    TestController c;
+    esp32_ble_tracker::ESP32BLETracker tracker;
+    prepare(c, tracker);
+    c.discovery_.phase = DiscoveryPhase::RECOVERY;
+    c.discovery_.candidate = 4;
+
+    bool scanning = false;
+    for (int step = 0; step < 400 && !scanning; step++) {
+        test_now += 10;
+        c.loop();
+        tracker.tick(c);
+        scanning = tracker.scanning;
+    }
+    assert(scanning && "WAKE scan did not start");
+    receive(c, heartbeat(app_mesh_key(4), 2));
+
+    bool completed = false;
+    for (int step = 0; step < 400 && !completed; step++) {
+        test_now += 10;
+        c.loop();
+        tracker.tick(c);
+        completed = !tracker.scanning && c.discovery_io_ == TestController::DiscoveryIO::REST;
+    }
+    assert(completed && "WAKE scan did not complete");
+    assert(c.discovery_.phase == DiscoveryPhase::ENUMERATE);
+    assert(c.discovery_.key == app_mesh_key(4));
+    assert(c.discovery_.candidate == 4);
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1) {
@@ -794,6 +826,7 @@ int main(int argc, char **argv)
         else if (which == "missing") test_stop_missing_completion();
         else if (which == "immediate") test_stop_immediate_failure();
         else if (which == "cap") test_stop_attempt_cap();
+        else if (which == "wake-heartbeat") test_recovery_wake_heartbeat_enumerates();
         else return 2;
         return 0;
     }
@@ -806,6 +839,7 @@ int main(int argc, char **argv)
     test_stop_missing_completion();
     test_stop_immediate_failure();
     test_stop_attempt_cap();
+    test_recovery_wake_heartbeat_enumerates();
     test_start_failure_retry();
     test_async_start_failure_retry();
     test_failed_inflight_newer_wins();
