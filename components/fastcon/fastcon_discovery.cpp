@@ -94,7 +94,7 @@ namespace esphome
                 this->repair_attempts_ = {};
             }
 #endif
-            this->clear_queue();
+            this->clear_queue_for_key_change_();
             this->mesh_key_ = key;
 #ifdef USE_FASTCON_DISCOVERY
             if (this->tracker_ != nullptr)

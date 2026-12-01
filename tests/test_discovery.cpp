@@ -541,6 +541,48 @@ static void test_async_start_failure_retry()
     assert(frames.size() == 1 && sent == 1);
 }
 
+static void test_key_change_inflight_completion()
+{
+    for (bool reject : {false, true})
+    {
+        for (bool failure : {true, false})
+        {
+            test_preferences.clear();
+            TestController controller;
+            controller.set_preference_key(1);
+            controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+            controller.setup();
+            int sent = 0;
+            const auto original = controller.single_control(1, {0xff});
+            controller.queueCommand(1, original, [&] { ++sent; });
+            const auto starts = test_start_advertise_calls;
+            controller.loop();
+            assert(test_start_advertise_calls == starts + 1);
+            test_storage_ok = !reject;
+            const bool applied = controller.apply_mesh_key("31323335");
+            test_storage_ok = true;
+            assert(applied == !reject);
+            esp_ble_gap_cb_param_t complete{};
+            complete.adv_start_cmpl.status = failure ? 1 : ESP_BT_STATUS_SUCCESS;
+            controller.gap_event_handler(ESP_GAP_BLE_ADV_START_COMPLETE_EVT, &complete);
+            if (!reject)
+            {
+                assert(sent == 0 && controller.queue_.empty());
+                controller.loop();
+                assert(test_start_advertise_calls == starts + 1);
+            }
+            else if (failure)
+            {
+                assert(sent == 0 && controller.queue_.size() == 1 && controller.queue_.front().data == original);
+                controller.loop();
+                assert(test_start_advertise_calls == starts + 2);
+            }
+            else
+                assert(sent == 1);
+        }
+    }
+}
+
 static void test_failed_inflight_newer_wins()
 {
     TestController controller;
@@ -1339,6 +1381,7 @@ int main(int argc, char **argv)
     test_discovery_exit_optin();
     test_start_failure_retry();
     test_async_start_failure_retry();
+    test_key_change_inflight_completion();
     test_failed_inflight_newer_wins();
     test_async_repeat_and_group_supersession();
     test_failed_command_capacity();

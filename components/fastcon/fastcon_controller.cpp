@@ -112,6 +112,16 @@ namespace esphome
             queue_.clear();
         }
 
+        void FastconController::clear_queue_for_key_change_()
+        {
+            std::lock_guard<std::mutex> lock(queue_mutex_);
+            queue_.clear();
+            // Keep the pending start until its GAP completion resolves the radio state,
+            // but never retry it or run its completion callback for the old mesh.
+            active_command_superseded_ = true;
+            active_on_sent_ = {};
+        }
+
         void FastconController::reserve_sequence_block_()
         {
             const uint16_t start = this->command_sequence_ == 0 ? 1 : this->command_sequence_;
@@ -194,7 +204,7 @@ namespace esphome
                     {
                         std::lock_guard<std::mutex> lock(queue_mutex_);
                         if (this->active_command_superseded_)
-                            ESP_LOGW(TAG, "Dropping failed command superseded by a group command");
+                            ESP_LOGW(TAG, "Dropping failed command that was superseded");
                         else
                             this->retain_failed_command_(this->active_command_);
                         this->adv_state_ = AdvertiseState::IDLE;

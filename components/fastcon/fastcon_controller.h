@@ -286,6 +286,9 @@ namespace esphome
             bool tx_power_applied_{false};
 
             static const uint16_t MANUFACTURER_DATA_ID = 0xfff0;
+
+        private:
+            void clear_queue_for_key_change_();
         };
 
         template <typename... Ts>
