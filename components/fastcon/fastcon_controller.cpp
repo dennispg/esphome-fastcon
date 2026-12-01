@@ -30,7 +30,12 @@ namespace esphome
                 {
                     if (cmd.light_id == light_id_)
                     {
+                        // A transition write replaces its own pending command in place. Carry the
+                        // failure budget across the replacement, so a persistently rejected start
+                        // cannot get a fresh budget from every write and starve the other lights.
+                        const uint8_t carried_rejections = cmd.start_rejections;
                         cmd = Command{light_id_, data, repeat_count_, std::move(on_sent), ++next_generation_};
+                        cmd.start_rejections = carried_rejections;
                         ESP_LOGV(TAG, "Replaced pending command for light %u", (unsigned) light_id_);
                         return true;
                     }
@@ -193,6 +198,19 @@ namespace esphome
                 }
                 else
                 {
+                    // The advertisement window is over, so any completions it owes are moot.
+                    // Force-finish a still-pending command so a lost raw/start event cannot
+                    // wedge the queue; the missing confirmation counts as a rejection, which
+                    // keeps repeated losses bounded by the same cap as explicit failures.
+                    if (this->active_command_pending_)
+                    {
+                        ESP_LOGW(TAG, "Advertising stopped without full completion; assuming the command did not take");
+                        if (!this->active_raw_ok_ || !this->active_start_ok_)
+                            ++this->active_command_.start_rejections;
+                        this->active_raw_done_ = true;
+                        this->active_start_done_ = true;
+                        this->finish_active_command_();
+                    }
                     this->stop_attempts_ = 0;
                     this->adv_state_ = AdvertiseState::GAP;
                     this->state_start_time_ = millis();

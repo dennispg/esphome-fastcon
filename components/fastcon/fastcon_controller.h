@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <deque>
 #include <functional>
@@ -35,9 +36,18 @@ namespace esphome
             bool queueCommand(uint32_t light_id_, const std::vector<uint8_t> &data,
                               std::function<void()> on_sent = {});
 
-            // While a full-color advertisement awaits GAP confirmation, even an old
-            // baseline cannot safely license a short command.
-            bool color_in_flight() const { return static_cast<bool>(active_on_sent_); }
+            // While a full-color command is active or still queued, an old baseline cannot
+            // safely license a short command: the queued write may reach the bulb after
+            // ours, turning the short command into a no-op that leaves the bulb in the
+            // wrong color.
+            bool color_in_flight() const
+            {
+                if (active_on_sent_)
+                    return true;
+                std::lock_guard<std::mutex> lock(queue_mutex_);
+                return std::any_of(queue_.begin(), queue_.end(),
+                                   [](const Command &cmd) { return static_cast<bool>(cmd.on_sent); });
+            }
             void clear_queue();
             bool is_queue_empty() const
             {

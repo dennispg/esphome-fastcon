@@ -769,6 +769,106 @@ static void test_rejected_group_does_not_mirror_members()
     assert(c.queue_.size() == 1 && c.queue_.front().light_id == 2);
 }
 
+static void test_queued_color_cannot_license_short_command()
+{
+    TestController c;
+    c.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    TestLight bulb(1), group(0);
+    bulb.set_controller(&c);
+    group.set_controller(&c);
+    c.register_light(&bulb);
+    group.set_group_id(0);
+    light::LightState bs, gs;
+    bulb.setup_state(&bs);
+    group.setup_state(&gs);
+    bulb.write_state(&bs); // boot restore
+    group.write_state(&gs); // boot restore (not sent)
+    c.clear_queue();
+    // Confirmed blue baseline.
+    bs.current_values.state = true;
+    bs.current_values.red = 0;
+    bs.current_values.blue = 1;
+    bulb.write_state(&bs);
+    c.loop();
+    esp_ble_gap_cb_param_t started{};
+    c.gap_event_handler(ESP_GAP_BLE_ADV_START_COMPLETE_EVT, &started);
+    const auto baseline = bulb.shown_;
+    assert(baseline.size() == 6 && "blue baseline must be confirmed");
+    // An off touches the last write without moving the color baseline.
+    bs.current_values.state = false;
+    bulb.write_state(&bs);
+    c.loop();
+    c.gap_event_handler(ESP_GAP_BLE_ADV_START_COMPLETE_EVT, &started);
+    assert(bulb.shown_ == baseline && "off must keep the color baseline");
+    // A full red group write is queued; it reaches the bulb before any later member write.
+    gs.current_values.state = true;
+    gs.current_values.red = 1;
+    gs.current_values.blue = 0;
+    gs.remote_values = gs.current_values;
+    group.write_state(&gs);
+    assert(c.queue_.size() == 1 && decode_control(c.queue_.front().data)[0] == 0x93 && "red group write queued");
+    // The bulb re-requests its baseline color while the red group write is still queued.
+    bs.current_values.state = true;
+    bs.current_values.red = 0;
+    bs.current_values.blue = 1;
+    bulb.write_state(&bs);
+    assert(c.queue_.size() == 2 && "member write must be queued behind the group write");
+    assert(decode_control(c.queue_[1].data)[0] == 0x72 &&
+           "a queued full-color group write must not license a short member ON");
+}
+
+static void test_transition_writes_do_not_reset_start_budget()
+{
+    TestController c;
+    c.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    c.set_max_queue_size(3);
+    test_start_advertise_result = 1;
+    unsigned attempts[4] = {0, 0, 0, 0};
+    unsigned attempts1_at_light2_first = 0;
+    size_t seen = 0;
+    for (int tick = 0; tick < 800; ++tick)
+    {
+        // ESPHome's transitions write every light in the same order every loop.
+        for (uint8_t id : {1, 2, 3})
+            c.queueCommand(id, c.single_control(id, {0xff}));
+        c.loop();
+        for (size_t i = seen; i < test_advertisements.size(); i++)
+        {
+            const auto &ad = test_advertisements[i];
+            const auto ctrl = decode_control(std::vector<uint8_t>(ad.begin() + 7, ad.end()));
+            if (!ctrl.empty() && ctrl[1] >= 1 && ctrl[1] <= 3)
+                attempts[ctrl[1]]++;
+        }
+        if (attempts[2] == 1)
+            attempts1_at_light2_first = attempts[1];
+        seen = test_advertisements.size();
+        test_now += 10;
+    }
+    test_start_advertise_result = ESP_OK;
+    assert(attempts[2] >= 1 && attempts[3] >= 1 &&
+           "a persistently failing light must not starve the others during transitions");
+    assert(attempts1_at_light2_first <= 3 &&
+           "in-place replacement must not reset the start-rejection budget before the other lights are served");
+}
+
+static void test_lost_completion_does_not_wedge_queue()
+{
+    TestController c;
+    c.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    int sent = 0;
+    c.queueCommand(1, c.single_control(1, {0xff}), [&] { ++sent; });
+    c.auto_raw_completion = false; // the raw-set completion is lost
+    const auto starts = test_start_advertise_calls;
+    for (int tick = 0; tick < 400; ++tick)
+    {
+        c.loop();
+        test_now += 10;
+    }
+    assert(test_start_advertise_calls - starts == 3 && "lost completions must be capped like explicit rejections");
+    assert(c.queue_.empty() && "the bounded retry must eventually release the queue");
+    assert(sent == 0 && "an unconfirmed send must not update the baseline");
+}
+
 int main(int argc, char **argv)
 {
     unsigned ran = 0;
@@ -800,5 +900,8 @@ int main(int argc, char **argv)
     if (argc == 1 || std::string(argv[1]) == "test_inflight_color_cannot_license_short_command") { test_inflight_color_cannot_license_short_command(); ++ran; std::cout << "PASS test_inflight_color_cannot_license_short_command\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_group_scene_queue_admission_is_atomic") { test_group_scene_queue_admission_is_atomic(); ++ran; std::cout << "PASS test_group_scene_queue_admission_is_atomic\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_rejected_group_does_not_mirror_members") { test_rejected_group_does_not_mirror_members(); ++ran; std::cout << "PASS test_rejected_group_does_not_mirror_members\n"; }
+    if (argc == 1 || std::string(argv[1]) == "test_queued_color_cannot_license_short_command") { test_queued_color_cannot_license_short_command(); ++ran; std::cout << "PASS test_queued_color_cannot_license_short_command\n"; }
+    if (argc == 1 || std::string(argv[1]) == "test_transition_writes_do_not_reset_start_budget") { test_transition_writes_do_not_reset_start_budget(); ++ran; std::cout << "PASS test_transition_writes_do_not_reset_start_budget\n"; }
+    if (argc == 1 || std::string(argv[1]) == "test_lost_completion_does_not_wedge_queue") { test_lost_completion_does_not_wedge_queue(); ++ran; std::cout << "PASS test_lost_completion_does_not_wedge_queue\n"; }
     assert(ran > 0 && "unknown test selector");
 }
