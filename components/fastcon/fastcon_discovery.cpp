@@ -87,6 +87,8 @@ namespace esphome
 #ifdef USE_FASTCON_DISCOVERY
             if (this->tracker_ != nullptr)
             {
+                this->enumeration_seen_ = {};
+                this->enumeration_macs_ = {};
                 this->factory_seen_ = {};
                 this->probe_next_ = {};
                 this->restored_pending_ = {};
@@ -187,6 +189,8 @@ namespace esphome
             this->discovery_.bulbs = {};
             this->discovery_.count = 0;
             this->discovery_.candidate = 0;
+            this->enumeration_seen_ = {};
+            this->enumeration_macs_ = {};
             this->factory_seen_ = {};
             this->probe_next_ = {};
             this->restored_pending_ = {};
@@ -372,31 +376,12 @@ namespace esphome
                     // Any valid keyed heartbeat proves mesh membership, even if an
                     // explicit entity reserves the address or no slot can bind it.
                     this->mesh_key_confirmed_ = true;
-                    // Keep the old handling for invalid addresses; only delayed
-                    // in-range probe IDs are eligible for retention.
-                    if (id != this->probe_id_ && (id == 0 || id > 16))
-                        continue;
-                    // A keyed heartbeat can be delayed from an earlier probe. Its
-                    // address is still authoritative; retain any eligible ID now.
-                    bool known = false;
-                    for (uint8_t i = 0; i < this->discovery_.count; i++)
-                        known |= this->discovery_.bulbs[i].light_id == id;
-                    for (auto *light : this->lights_)
-                        known |= light->get_slot() == 0 && light->get_light_id() == id;
-                    if (!known && this->discovery_.count < this->max_lights_)
+                    // Retain every distinct address until the scan round completes;
+                    // choosing slots here would make arrival order decide the winners.
+                    if (id >= 1 && id <= 16 && !this->enumeration_seen_[id - 1])
                     {
-                        const uint8_t index = this->discovery_.count++;
-                        this->discovery_.bulbs[index].light_id = id;
-                        this->discovery_.bulbs[index].mac = device.address_uint64();
-                        this->confirm_bulb_(index);
-                        if (this->discovery_failed_)
-                        {
-                            // The count/address and claim are one durable discovery
-                            // operation. Never leave an unclaimed entry that the
-                            // duplicate check would make impossible to confirm later.
-                            this->discovery_.bulbs[index] = {};
-                            this->discovery_.count--;
-                        }
+                        this->enumeration_seen_[id - 1] = true;
+                        this->enumeration_macs_[id - 1] = device.address_uint64();
                     }
                 }
                 else if (this->discovery_.phase == DiscoveryPhase::FACTORY)
@@ -508,7 +493,11 @@ namespace esphome
                     encode_discovery_command(5, this->discovery_sequence_, {0x43, 0x2a, 0xa8, 0, 0xff}, key, key[3]));
             }
             else if (this->discovery_.phase == DiscoveryPhase::ENUMERATE)
+            {
+                this->enumeration_seen_ = {};
+                this->enumeration_macs_ = {};
                 this->queue_discovery_(DISCOVERY_QUEUE_KEY, this->single_control(this->probe_id_, {0xff}));
+            }
         }
 
         void FastconController::finish_discovery_()
@@ -601,6 +590,33 @@ namespace esphome
             }
             else if (this->discovery_.phase == DiscoveryPhase::ENUMERATE)
             {
+                // Append only new identities, in address order, leaving saved slots intact.
+                for (uint8_t id = 1; id <= 16 && this->discovery_.count < this->max_lights_; id++)
+                {
+                    if (!this->enumeration_seen_[id - 1])
+                        continue;
+                    bool known = false;
+                    for (uint8_t i = 0; i < this->discovery_.count; i++)
+                        known |= this->discovery_.bulbs[i].light_id == id;
+                    for (auto *light : this->lights_)
+                        known |= light->get_slot() == 0 && light->get_light_id() == id;
+                    if (known)
+                        continue;
+                    const uint8_t index = this->discovery_.count++;
+                    this->discovery_.bulbs[index].light_id = id;
+                    this->discovery_.bulbs[index].mac = this->enumeration_macs_[id - 1];
+                    this->confirm_bulb_(index);
+                    if (this->discovery_failed_)
+                    {
+                        this->discovery_.bulbs[index] = {};
+                        this->discovery_.count--;
+                        break;
+                    }
+                }
+                this->enumeration_seen_ = {};
+                this->enumeration_macs_ = {};
+                if (this->discovery_failed_)
+                    return;
                 if (++this->probe_id_ > 16 || this->claimed_count_() >= this->max_lights_)
                 {
                     if (!this->mesh_key_confirmed_ && this->claimed_count_() == 0 &&

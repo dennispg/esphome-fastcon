@@ -181,6 +181,8 @@ namespace esphome
             bool recovery_wake_round_{false};
             bool recovery_wake_sent_{false};
             uint8_t pending_index_{0};
+            std::array<bool, 16> enumeration_seen_{};
+            std::array<uint64_t, 16> enumeration_macs_{};
             std::array<bool, 16> factory_seen_{};
             std::array<bool, 16> probe_next_{}; // alternate per pending identity
             std::array<bool, 16> restored_pending_{};

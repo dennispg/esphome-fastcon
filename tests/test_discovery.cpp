@@ -1259,6 +1259,88 @@ static void test_done_telemetry_failure_keeps_heartbeats()
     }
 }
 
+static void test_lowest_ids_in_one_scan(const std::array<uint8_t, 4> &order)
+{
+    test_preferences.clear();
+    TestController controller;
+    esp32_ble_tracker::ESP32BLETracker tracker;
+    FastconLight first(0), second(0);
+    first.set_slot(1); second.set_slot(2);
+    first.set_controller(&controller); second.set_controller(&controller);
+    controller.register_light(&first); controller.register_light(&second);
+    prepare(controller, tracker, 2);
+    assert(controller.apply_mesh_key("31323334"));
+    controller.discovery_io_ = TestController::DiscoveryIO::SCAN;
+    for (uint8_t id : order) receive(controller, heartbeat(controller.mesh_key_, id), id);
+    controller.finish_discovery_round_();
+    assert(controller.discovery_.phase == DiscoveryPhase::DONE);
+    assert(first.get_light_id() == 1 && second.get_light_id() == 2 && "lowest addresses must win");
+    auto pref = global_preferences->make_preference<DiscoveryRecord>(1, true);
+    DiscoveryRecord saved{};
+    assert(pref.load(&saved) && saved.count == 2 && saved.bulbs[0].light_id == 1 &&
+           saved.bulbs[1].light_id == 2 && saved.bulbs[0].mac == 1 && saved.bulbs[1].mac == 2);
+}
+
+static void test_saved_full_slots_survive_enumeration()
+{
+    test_preferences.clear();
+    DiscoveryRecord seeded{};
+    seeded.key = {0x31, 0x32, 0x33, 0x34};
+    seeded.key_known = 1;
+    seeded.phase = DiscoveryPhase::ENUMERATE;
+    seeded.count = 2;
+    seeded.bulbs[0].light_id = 2; seeded.bulbs[0].claimed = 1;
+    seeded.bulbs[1].light_id = 5; seeded.bulbs[1].claimed = 1;
+    auto pref = global_preferences->make_preference<DiscoveryRecord>(1, true);
+    assert(pref.save(&seeded));
+    TestController controller;
+    esp32_ble_tracker::ESP32BLETracker tracker;
+    FastconLight first(0), second(0);
+    first.set_slot(1); second.set_slot(2);
+    first.set_controller(&controller); second.set_controller(&controller);
+    controller.register_light(&first); controller.register_light(&second);
+    prepare(controller, tracker, 2);
+    assert(first.get_light_id() == 2 && second.get_light_id() == 5);
+    controller.discovery_io_ = TestController::DiscoveryIO::SCAN;
+    for (uint8_t id : {4, 3, 1, 2, 5}) receive(controller, heartbeat(controller.mesh_key_, id));
+    controller.finish_discovery_round_();
+    assert(controller.discovery_.phase == DiscoveryPhase::DONE);
+    assert(first.get_light_id() == 2 && second.get_light_id() == 5);
+    DiscoveryRecord saved{};
+    assert(pref.load(&saved) && saved.bulbs[0].light_id == 2 && saved.bulbs[1].light_id == 5);
+}
+
+static void test_saved_slots_survive_enumeration()
+{
+    test_preferences.clear();
+    DiscoveryRecord seeded{};
+    seeded.key = {0x31, 0x32, 0x33, 0x34};
+    seeded.key_known = 1;
+    seeded.phase = DiscoveryPhase::ENUMERATE;
+    seeded.count = 2;
+    seeded.bulbs[0].light_id = 2; seeded.bulbs[0].claimed = 1;
+    seeded.bulbs[1].light_id = 5; seeded.bulbs[1].claimed = 1;
+    auto pref = global_preferences->make_preference<DiscoveryRecord>(1, true);
+    assert(pref.save(&seeded));
+    TestController controller;
+    esp32_ble_tracker::ESP32BLETracker tracker;
+    FastconLight first(0), second(0), third(0);
+    first.set_slot(1); second.set_slot(2); third.set_slot(3);
+    first.set_controller(&controller); second.set_controller(&controller); third.set_controller(&controller);
+    controller.register_light(&first); controller.register_light(&second); controller.register_light(&third);
+    prepare(controller, tracker, 3);
+    assert(first.get_light_id() == 2 && second.get_light_id() == 5);
+    controller.discovery_io_ = TestController::DiscoveryIO::SCAN;
+    for (uint8_t id : {4, 2, 5, 1, 3}) receive(controller, heartbeat(controller.mesh_key_, id), id);
+    controller.finish_discovery_round_();
+    assert(controller.discovery_.phase == DiscoveryPhase::DONE);
+    assert(first.get_light_id() == 2 && second.get_light_id() == 5);
+    assert(third.get_light_id() == 1 && "new slot takes lowest observed unreserved address");
+    DiscoveryRecord saved{};
+    assert(pref.load(&saved) && saved.bulbs[0].light_id == 2 && saved.bulbs[1].light_id == 5 &&
+           saved.bulbs[2].light_id == 1);
+}
+
 static void test_multiple_ids_in_one_scan()
 {
     test_preferences.clear();
@@ -1279,6 +1361,7 @@ static void test_multiple_ids_in_one_scan()
     receive(controller, heartbeat(controller.mesh_key_, 1), mac1);
     receive(controller, heartbeat(controller.mesh_key_, 2), mac2);
     receive(controller, heartbeat(controller.mesh_key_, 1), mac1);
+    controller.finish_discovery_round_();
     assert(controller.discovery_.count == 2);
     assert(controller.discovery_.bulbs[0].light_id == 1 && controller.discovery_.bulbs[0].mac == mac1);
     assert(controller.discovery_.bulbs[1].light_id == 2 && controller.discovery_.bulbs[1].mac == mac2);
@@ -1614,7 +1697,11 @@ int main(int argc, char **argv)
     }
     if (argc > 1) {
         const std::string which(argv[1]);
-        if (which == "mixed-telemetry") test_mixed_telemetry_matches_registered_lights();
+        if (which == "issue37-first") test_lowest_ids_in_one_scan({4, 3, 1, 2});
+        else if (which == "issue37-second") test_lowest_ids_in_one_scan({2, 4, 1, 3});
+        else if (which == "issue37-restored") test_saved_slots_survive_enumeration();
+        else if (which == "issue37-pinned") test_saved_full_slots_survive_enumeration();
+        else if (which == "mixed-telemetry") test_mixed_telemetry_matches_registered_lights();
         else if (which == "explicit-key-telemetry") test_explicit_key_telemetry_matches_registered_lights();
         else if (which == "group-preeffect-drop") test_group_scene_preeffect_drop_drops_scene();
         else if (which == "start-mixed") test_start_mixed_failures_accumulate();
@@ -1640,6 +1727,10 @@ int main(int argc, char **argv)
         else return 2;
         return 0;
     }
+    test_lowest_ids_in_one_scan({4, 3, 1, 2});
+    test_lowest_ids_in_one_scan({2, 4, 1, 3});
+    test_saved_slots_survive_enumeration();
+    test_saved_full_slots_survive_enumeration();
     test_mixed_telemetry_matches_registered_lights();
     test_explicit_key_telemetry_matches_registered_lights();
     test_config_immediate_failure_retry();
@@ -2186,6 +2277,7 @@ int main(int argc, char **argv)
     write_retry.discovery_io_ = TestController::DiscoveryIO::SCAN;
     test_storage_ok = false;
     receive(write_retry, heartbeat(write_retry_key, 1));
+    write_retry.finish_discovery_round_();
     assert(write_retry.discovery_failed_ && write_retry.discovery_.count == 0);
     test_storage_ok = true;
     // Model the controller's normal storage-recovery retry boundary.
@@ -2195,6 +2287,7 @@ int main(int argc, char **argv)
     write_retry.send_discovery_round_(); // next round resets the per-round heartbeat guard
     receive(write_retry, heartbeat(write_retry_key, 1));
     receive(write_retry, heartbeat(write_retry_key, 1));
+    write_retry.finish_discovery_round_();
     assert(write_retry.discovery_.count == 1 && write_retry.discovery_.bulbs[0].claimed);
     assert(write_retry_slot.get_light_id() == 1);
     assert(pref.load(&saved) && saved.count == 1 && saved.bulbs[0].claimed);
@@ -2223,6 +2316,7 @@ int main(int argc, char **argv)
     delayed_id.discovery_io_ = TestController::DiscoveryIO::SCAN;
     delayed_id.probe_id_ = 1;
     receive(delayed_id, heartbeat(delayed_id.mesh_key_, 2));
+    delayed_id.finish_discovery_round_();
     assert(delayed_id.discovery_.count == 1 && delayed_id.discovery_.bulbs[0].light_id == 2);
     assert(delayed_id.discovery_.bulbs[0].claimed && delayed_slot.get_light_id() == 2);
     assert(pref.load(&saved) && saved.bulbs[0].light_id == 2 && saved.bulbs[0].claimed);
