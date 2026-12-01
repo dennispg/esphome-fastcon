@@ -46,11 +46,12 @@ namespace esphome
             const bool on = (value & 0x80) != 0;
             const float brightness = (value & 0x7f) / 127.0f;
             if (this->state_->current_values.is_on() == on &&
-                this->state_->current_values.get_brightness() == brightness)
+                (!on || this->state_->current_values.get_brightness() == brightness))
                 return false;
             auto call = this->state_->make_call();
             call.set_state(on);
-            call.set_brightness(brightness);
+            if (on)
+                call.set_brightness(brightness);
             call.set_transition_length(0);
             // write_state() returns before consuming mirrored_data_ while discovery is not ready;
             // only install this one-shot mirror when that write can consume it immediately.

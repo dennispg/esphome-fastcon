@@ -1120,6 +1120,44 @@ static void test_explicit_key_telemetry_matches_registered_lights()
     assert(controller.is_queue_empty() && test_advertisements.size() == ads_before);
 }
 
+static void test_radio_off_preserves_dim_for_plain_on()
+{
+    TestController controller;
+    controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    FastconLight bulb(2);
+    light::LightState state;
+    state.output = &bulb;
+    bulb.setup_state(&state);
+    bulb.set_controller(&controller);
+    controller.register_light(&bulb);
+    const float dim = 32.0f / 127.0f;
+    const auto ads_before = test_advertisements.size();
+
+    receive(controller, state_heartbeat(controller.mesh_key_, 2, 0xa0));
+    assert(state.current_values.is_on());
+    assert(state.current_values.get_brightness() == dim);
+    bulb.write_state(&state);
+    assert(controller.is_queue_empty() && test_advertisements.size() == ads_before);
+    receive(controller, state_heartbeat(controller.mesh_key_, 2, 0x00));
+    assert(!state.current_values.is_on());
+    assert(state.current_values.get_brightness() == dim);
+    bulb.write_state(&state);
+    assert(controller.is_queue_empty() && test_advertisements.size() == ads_before);
+
+    // The native stub has no turn_on() or zero-to-full promotion. A state-only
+    // call models the remembered brightness that the real plain turn-on uses.
+    auto call = state.make_call();
+    call.set_state(true);
+    call.perform();
+    assert(state.current_values.is_on());
+    assert(state.current_values.get_brightness() == dim);
+    assert(controller.get_light_data(state.current_values)[0] == 0xa0);
+    bulb.write_state(&state);
+    assert(controller.queue_.size() == 1 && controller.queue_.front().light_id == 2);
+    const auto command = decode_control(controller.queue_.front().data);
+    assert(command[0] == 0x22 && command[1] == 2 && command[2] == 0xa0);
+}
+
 static void test_on_air_state()
 {
     TestController controller;
@@ -1703,6 +1741,7 @@ int main(int argc, char **argv)
         else if (which == "issue37-pinned") test_saved_full_slots_survive_enumeration();
         else if (which == "mixed-telemetry") test_mixed_telemetry_matches_registered_lights();
         else if (which == "explicit-key-telemetry") test_explicit_key_telemetry_matches_registered_lights();
+        else if (which == "radio-off-preserves-dim") test_radio_off_preserves_dim_for_plain_on();
         else if (which == "group-preeffect-drop") test_group_scene_preeffect_drop_drops_scene();
         else if (which == "start-mixed") test_start_mixed_failures_accumulate();
         else if (which == "start-persistent") test_start_persistent_rejection();
@@ -1733,6 +1772,7 @@ int main(int argc, char **argv)
     test_saved_full_slots_survive_enumeration();
     test_mixed_telemetry_matches_registered_lights();
     test_explicit_key_telemetry_matches_registered_lights();
+    test_radio_off_preserves_dim_for_plain_on();
     test_config_immediate_failure_retry();
     test_config_async_failure_no_sent();
     test_done_telemetry_failure_keeps_heartbeats();
