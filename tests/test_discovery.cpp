@@ -1216,6 +1216,45 @@ static void test_brmesh_advertisement_framing()
     assert(ad.size() > 3 && ad[0] == 2 && ad[1] == ESP_BLE_AD_TYPE_FLAG && ad[2] == 0x1A);
 }
 
+static void test_color_brightness()
+{
+    TestController c;
+    light::LightColorValues values;
+    values.state = true;
+    values.brightness = 0.5f;
+    values.red = 1.0f;
+    values.green = 0.0f;
+    values.blue = 0.0f;
+    values.color_brightness = 1.0f;
+    const auto full = c.get_light_data(values);
+    values.color_brightness = 0.25f;
+    const auto quarter = c.get_light_data(values);
+    values.color_brightness = 0.0f;
+    const auto zero = c.get_light_data(values);
+    values.color_brightness = 0.5f;
+    const auto half = c.get_light_data(values);
+    assert((full == std::vector<uint8_t>{0xc0, 0, 255, 0, 0, 0}));
+    assert((quarter == std::vector<uint8_t>{0xc0, 0, 63, 0, 0, 0}));
+    assert((zero == std::vector<uint8_t>{0xc0, 0, 0, 0, 0, 0}));
+    assert((half == std::vector<uint8_t>{0xc0, 0, 127, 0, 0, 0}));
+    assert(full[0] == half[0] && full[2] != half[2]);
+}
+
+static void test_color_brightness_non_rgb()
+{
+    TestController c;
+    light::LightColorValues values;
+    values.state = true;
+    values.brightness = 0.5f;
+    values.color_brightness = 0.0f;
+    values.mode = static_cast<light::ColorMode>(0);
+    assert((c.get_light_data(values) == std::vector<uint8_t>{0x80}));
+    values.mode = light::ColorMode::COLD_WARM_WHITE;
+    values.warm_white = 0.5f;
+    values.cold_white = 1.0f;
+    assert((c.get_light_data(values) == std::vector<uint8_t>{0xc0, 0, 0, 0, 127, 255}));
+}
+
 static void test_short_and_group_on_bytes()
 {
     TestController c;
@@ -1735,7 +1774,9 @@ int main(int argc, char **argv)
     }
     if (argc > 1) {
         const std::string which(argv[1]);
-        if (which == "issue37-first") test_lowest_ids_in_one_scan({4, 3, 1, 2});
+        if (which == "color-brightness") test_color_brightness();
+        else if (which == "color-brightness-non-rgb") test_color_brightness_non_rgb();
+        else if (which == "issue37-first") test_lowest_ids_in_one_scan({4, 3, 1, 2});
         else if (which == "issue37-second") test_lowest_ids_in_one_scan({2, 4, 1, 3});
         else if (which == "issue37-restored") test_saved_slots_survive_enumeration();
         else if (which == "issue37-pinned") test_saved_full_slots_survive_enumeration();
@@ -1766,6 +1807,8 @@ int main(int argc, char **argv)
         else return 2;
         return 0;
     }
+    test_color_brightness();
+    test_color_brightness_non_rgb();
     test_lowest_ids_in_one_scan({4, 3, 1, 2});
     test_lowest_ids_in_one_scan({2, 4, 1, 3});
     test_saved_slots_survive_enumeration();

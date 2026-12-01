@@ -4,14 +4,14 @@
 namespace esphome::light {
 struct LightColorValues {
     bool state = false;
-    float brightness = 1, red = 1, green = 1, blue = 1, warm_white = 1, cold_white = 1, color_temperature = 153;
+    float brightness = 1, color_brightness = 1, red = 1, green = 1, blue = 1, warm_white = 1, cold_white = 1, color_temperature = 153;
     ColorMode mode = ColorMode::RGB;
     bool is_on() const { return state; }
     void set_state(bool on) { state = on; }
     ColorMode get_color_mode() const { return mode; }
     void set_brightness(float value) { brightness = value; }
 #define FIELD(name) float get_##name() const { return name; }
-    FIELD(brightness) FIELD(red) FIELD(green) FIELD(blue) FIELD(warm_white) FIELD(cold_white) FIELD(color_temperature)
+    FIELD(brightness) FIELD(color_brightness) FIELD(red) FIELD(green) FIELD(blue) FIELD(warm_white) FIELD(cold_white) FIELD(color_temperature)
 #undef FIELD
     bool operator==(const LightColorValues &other) const { return state == other.state && brightness == other.brightness; }
 };

@@ -591,9 +591,10 @@ namespace esphome
 
             if (has_rgb)
             {
-                light_data[1] = static_cast<uint8_t>(values.get_blue() * 255.0f);
-                light_data[2] = static_cast<uint8_t>(values.get_red() * 255.0f);
-                light_data[3] = static_cast<uint8_t>(values.get_green() * 255.0f);
+                const float color_brightness = values.get_color_brightness();
+                light_data[1] = static_cast<uint8_t>(values.get_blue() * color_brightness * 255.0f);
+                light_data[2] = static_cast<uint8_t>(values.get_red() * color_brightness * 255.0f);
+                light_data[3] = static_cast<uint8_t>(values.get_green() * color_brightness * 255.0f);
             }
 
             if (has_cold_warm)
