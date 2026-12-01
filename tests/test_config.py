@@ -86,12 +86,14 @@ class DiscoveryConfigTest(unittest.TestCase):
                 del config["fastcon"]["discovery"]
                 for entry in config["light"]:
                     entry["light_id"] = entry.pop("slot")
+                    entry.pop("linked", None)
                 self.validate(config, False, "8 hex digits")
 
         config = copy.deepcopy(BASE)
         del config["fastcon"]["discovery"]
         for entry in config["light"]:
             entry["light_id"] = entry.pop("slot")
+            entry.pop("linked", None)
         config["fastcon"]["mesh_key"] = "31323334"
         self.validate(config, True)
 
@@ -106,6 +108,7 @@ class DiscoveryConfigTest(unittest.TestCase):
         self.validate(config, False, "slot requires a controller with mesh_key: auto")
         for entry in config["light"]:
             entry["light_id"] = entry.pop("slot")
+            entry.pop("linked", None)
         self.validate(config, True)
 
     def test_continuous_scanning_is_rejected(self):
@@ -126,6 +129,21 @@ class DiscoveryConfigTest(unittest.TestCase):
             "members": ["first_slot"],
         })
         self.validate(config, True)
+
+    def test_linked_sensor_configuration(self):
+        config = copy.deepcopy(BASE)
+        config["light"][0]["linked"] = {"name": "Fastcon 1 Linked"}
+        self.validate(config, True)
+
+    def test_linked_default_name(self):
+        config = copy.deepcopy(BASE)
+        config["light"][0].pop("linked")
+        self.validate(config, True, "Fastcon 1 Linked")
+
+    def test_linked_rejects_explicit_light(self):
+        config = copy.deepcopy(BASE)
+        config["light"][0]["light_id"] = config["light"][0].pop("slot")
+        self.validate(config, False, "linked requires a discovery slot")
 
     def test_action_key_is_validated(self):
         for key in ("1234567g", "-1234567", "+1234567", "123_5678"):

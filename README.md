@@ -314,7 +314,36 @@ light:
 
 A `slot` is mutually exclusive with `light_id` and `group_id`, must be within `discovery.max_lights`, and cannot be declared twice. Capability flags work as on explicit lights. Slot names/IDs are stable across reboots; rename them in Home Assistant after identifying the physical bulbs. Explicit single-light addresses are reserved during factory assignment. Group `0` still controls all bulbs sharing the controller key, including bulbs beyond the configured slots. Slots can be group members; unbound slots are skipped when assigning groups.
 
-**Availability limitation:** ESPHome's native light API has no per-light unavailable/unknown-state field. Unbound slots therefore remain visible and may show an optimistic/restored state, but send **no** control advertisements and carry a component warning until bound. They cannot truthfully be displayed as `unavailable` by this external component alone. A bound slot becomes controllable when discovery completes; a failed search leaves slots inert. This is not a bulb-health or presence monitor.
+**Slot availability in Home Assistant:** Each configured slot automatically exposes a binary sensor named after the light with ` Linked` appended. ON means the slot has a claimed binding, not that the bulb is currently reachable. ESPHome's native light API cannot mark a single light unavailable, so the original slot light remains visible and inert when unbound. In Home Assistant, create a template light whose availability follows that sensor and use the template light instead (hide the original if desired):
+
+```yaml
+# ESPHome: the linked name is optional; this is also its default for Fastcon 1.
+light:
+  - platform: fastcon
+    name: Fastcon 1
+    slot: 1
+    linked:
+      name: Fastcon 1 Linked
+```
+
+```yaml
+# Home Assistant configuration.yaml; adjust entity IDs to match your installation.
+template:
+  - light:
+      - name: Fastcon 1 Available
+        availability: "{{ is_state('binary_sensor.fastcon_1_linked', 'on') }}"
+        state: "{{ states('light.fastcon_1') }}"
+        turn_on:
+          - action: light.turn_on
+            target:
+              entity_id: light.fastcon_1
+        turn_off:
+          - action: light.turn_off
+            target:
+              entity_id: light.fastcon_1
+```
+
+Entity IDs may include the ESPHome node name or have been renamed; use the actual IDs in Home Assistant. The wrapper above provides on/off control only; add brightness and color actions if needed. If ESPHome gains per-entity availability, linked state can instead map directly to native availability. A bound slot becomes controllable when discovery completes; a failed search leaves slots inert.
 
 ### Fast manual reclaim of app-paired bulbs
 

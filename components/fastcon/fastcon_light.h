@@ -5,6 +5,9 @@
 #include "esphome/core/component.h"
 #include "esphome/components/light/light_output.h"
 #include "esphome/components/light/light_state.h"
+#ifdef USE_BINARY_SENSOR
+#include "esphome/components/binary_sensor/binary_sensor.h"
+#endif
 #include "fastcon_controller.h"
 
 namespace esphome
@@ -40,6 +43,10 @@ namespace esphome
             uint8_t get_light_id() const { return light_id_; }
             void set_slot(uint8_t slot) { slot_ = slot; }
             uint8_t get_slot() const { return slot_; }
+            bool is_linked() const { return slot_ != 0 && light_id_ != 0; }
+#ifdef USE_BINARY_SENSOR
+            void set_linked_sensor(binary_sensor::BinarySensor *sensor) { linked_sensor_ = sensor; }
+#endif
             void bind_slot(uint8_t light_id);
             void mirror_discovery_on();
             bool adopt_radio_state(uint8_t state);
@@ -93,6 +100,9 @@ namespace esphome
             light::LightState *state_{nullptr};
             uint8_t light_id_;
             uint8_t slot_{0};
+#ifdef USE_BINARY_SENSOR
+            binary_sensor::BinarySensor *linked_sensor_{nullptr};
+#endif
             bool supports_rgb_{true};
             bool supports_white_{true};
             bool supports_color_temperature_{true};

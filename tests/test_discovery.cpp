@@ -16,6 +16,7 @@ class TestController : public FastconController
 {
 public:
     using FastconController::discovery_;
+    using FastconController::confirm_bulb_;
     using FastconController::generate_command;
     using FastconController::mesh_key_;
     using FastconController::probe_id_;
@@ -152,8 +153,10 @@ static uint8_t sequence_of(const std::vector<uint8_t> &packet)
 // Unique per-run scratch directory so concurrent test runs cannot collide.
 static std::string sequence_test_dir()
 {
-    char template_path[] = "/tmp/fastcon-seq-XXXXXX";
-    const char *dir = mkdtemp(template_path);
+    const char *tmpdir = getenv("TMPDIR");
+    std::string template_path = (tmpdir != nullptr && *tmpdir != '\0') ? tmpdir : "/tmp";
+    template_path += "/fastcon-seq-XXXXXX";
+    const char *dir = mkdtemp(&template_path[0]);
     assert(dir != nullptr);
     return std::string(dir);
 }
@@ -1855,9 +1858,39 @@ static void test_issue41(const std::string &check)
     unsetenv("FASTCON_TEST_PREFERENCES");
 }
 
+static void test_slot_linked_transitions()
+{
+    test_preferences.clear();
+    TestController controller;
+    esp32_ble_tracker::ESP32BLETracker tracker;
+    FastconLight slot(0);
+    slot.set_slot(1);
+    binary_sensor::BinarySensor linked;
+    slot.set_linked_sensor(&linked);
+    slot.set_controller(&controller);
+    controller.register_light(&slot);
+    prepare(controller, tracker, 1);
+    slot.setup();
+    assert(!slot.is_linked() && !linked.state && !linked.published.empty());
+    controller.discovery_.count = 1;
+    controller.discovery_.bulbs[0].light_id = 1;
+    controller.confirm_bulb_(0);
+    assert(slot.is_linked() && linked.state);
+    controller.clear_pairing();
+    assert(!slot.is_linked() && !linked.state);
+    controller.discovery_.count = 1;
+    controller.discovery_.bulbs[0].light_id = 1;
+    controller.confirm_bulb_(0);
+    assert(slot.is_linked() && linked.state);
+    assert(controller.apply_mesh_key("31323334"));
+    assert(!slot.is_linked() && !linked.state);
+    assert(linked.published.size() >= 5);
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 1) {
+        test_slot_linked_transitions();
         test_sequence_reboot(argv[0]);
         test_sequence_save_failure(argv[0]);
         test_sequence_invalid_store();
@@ -1869,7 +1902,8 @@ int main(int argc, char **argv)
     }
     if (argc > 1) {
         const std::string which(argv[1]);
-        if (which == "issue41-phase") test_issue41("phase");
+        if (which == "slot-linked") test_slot_linked_transitions();
+        else if (which == "issue41-phase") test_issue41("phase");
         else if (which == "issue41-failure") test_issue41("failure");
         else if (which == "issue41-telemetry") test_issue41("telemetry");
         else if (which == "issue41-reboot") test_issue41("reboot");

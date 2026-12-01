@@ -5,7 +5,7 @@ import logging
 import esphome.codegen as cg
 import esphome.config_validation as cv
 import esphome.final_validate as fv
-from esphome.components import light
+from esphome.components import binary_sensor, light
 from esphome.components.light.effects import MONOCHROMATIC_EFFECTS, register_effect
 from esphome.components.light.types import LightEffect
 from esphome.const import (
@@ -24,11 +24,12 @@ from .fastcon_controller import CONF_GROUP_ID, FastconController
 _LOGGER = logging.getLogger(__name__)
 
 DEPENDENCIES = ["esp32_ble"]
-AUTO_LOAD = ["light"]
+AUTO_LOAD = ["light", "binary_sensor"]
 
 CONF_CONTROLLER_ID = "controller_id"
 CONF_MEMBERS = "members"
 CONF_SLOT = "slot"
+CONF_LINKED = "linked"
 CONF_SUPPORTS_RGB = "supports_rgb"
 CONF_SUPPORTS_WHITE = "supports_white"
 CONF_SUPPORTS_COLOR_TEMPERATURE = "supports_color_temperature"
@@ -132,6 +133,15 @@ def _validate_scenes_need_group(config):
     return config
 
 
+def _validate_linked(config):
+    if CONF_SLOT in config and CONF_LINKED not in config:
+        name = config.get(CONF_NAME) or f"Fastcon Slot {config[CONF_SLOT]}"
+        config[CONF_LINKED] = binary_sensor.binary_sensor_schema()({CONF_NAME: f"{name} Linked"})
+    if CONF_SLOT not in config and CONF_LINKED in config:
+        raise cv.Invalid("linked requires a discovery slot", [CONF_LINKED])
+    return config
+
+
 CONFIG_SCHEMA = cv.All(
     light.BRIGHTNESS_ONLY_LIGHT_SCHEMA.extend(
         {
@@ -139,6 +149,7 @@ CONFIG_SCHEMA = cv.All(
             # A single bulb...
             cv.Optional(CONF_LIGHT_ID): cv.int_range(min=1, max=255),
             cv.Optional(CONF_SLOT): cv.int_range(min=1, max=16),
+            cv.Optional(CONF_LINKED): binary_sensor.binary_sensor_schema(),
             # ...or a group: one broadcast that every bulb in the group obeys.
             # 0 is the brMesh app's "All" group.
             cv.Optional(CONF_GROUP_ID): cv.int_range(min=0, max=255),
@@ -160,6 +171,7 @@ CONFIG_SCHEMA = cv.All(
     cv.has_exactly_one_key(CONF_LIGHT_ID, CONF_GROUP_ID, CONF_SLOT),
     _validate_members_need_group,
     _validate_scenes_need_group,
+    _validate_linked,
 )
 
 
@@ -248,6 +260,8 @@ async def to_code(config):
 
     if CONF_SLOT in config:
         cg.add(var.set_slot(config[CONF_SLOT]))
+        sensor = await binary_sensor.new_binary_sensor(config[CONF_LINKED])
+        cg.add(var.set_linked_sensor(sensor))
 
     if CONF_GROUP_ID in config:
         cg.add(var.set_group_id(config[CONF_GROUP_ID]))

@@ -27,6 +27,8 @@ light:
   - platform: fastcon
     name: "Fastcon 1"
     slot: 1
+    linked:
+      name: Fastcon 1 Linked
     default_transition_length: 0s
   - platform: fastcon
     name: "Fastcon 2"

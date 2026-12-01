@@ -25,13 +25,24 @@ namespace esphome
                 return;
             }
             ESP_LOGCONFIG(TAG, "Setting up Fastcon BLE light (ID: %d)...", this->light_id_);
+#ifdef USE_BINARY_SENSOR
+            if (this->linked_sensor_ != nullptr)
+                this->linked_sensor_->publish_state(this->is_linked());
+#endif
         }
 
         void FastconLight::bind_slot(uint8_t light_id)
         {
             if (this->slot_ == 0)
                 return;
+            const bool was_linked = this->is_linked();
             this->light_id_ = light_id;
+#ifdef USE_BINARY_SENSOR
+            if (this->linked_sensor_ != nullptr && was_linked != this->is_linked())
+                this->linked_sensor_->publish_state(this->is_linked());
+#else
+            (void) was_linked;
+#endif
             this->shown_.clear();
             if (light_id == 0)
                 this->status_set_warning("Discovery slot is not bound to a bulb");

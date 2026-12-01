@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -eu
 cd "$(dirname "$0")/.."
-export TMPDIR="${TMPDIR:-$PWD/.cache}"
+export TMPDIR="${FASTCON_SCRATCH_ROOT:-${TMPDIR:-$PWD/.cache}}"
 mkdir -p "$TMPDIR"
 BUILD="$(mktemp -d "$TMPDIR/fastcon-tests.XXXXXX")"
 trap 'rm -rf "$BUILD"' EXIT
@@ -13,7 +13,7 @@ fi
 "$CXX" "${FLAGS[@]}" tests/test_protocol.cpp components/fastcon/protocol.cpp components/fastcon/utils.cpp -o "$BUILD/protocol"
 "$BUILD/protocol"
 printf 'Protocol tests passed\n'
-"$CXX" "${FLAGS[@]}" -DUSE_FASTCON_DISCOVERY tests/test_discovery.cpp components/fastcon/*.cpp -o "$BUILD/discovery"
+"$CXX" "${FLAGS[@]}" -DUSE_FASTCON_DISCOVERY -DUSE_BINARY_SENSOR tests/test_discovery.cpp components/fastcon/*.cpp -o "$BUILD/discovery"
 "$BUILD/discovery"
 "$CXX" "${FLAGS[@]}" -DUSE_ESP32_BLE_TRACKER tests/test_explicit_tracker.cpp components/fastcon/*.cpp -o "$BUILD/explicit-tracker"
 "$BUILD/explicit-tracker"
