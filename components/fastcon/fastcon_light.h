@@ -102,7 +102,7 @@ namespace esphome
 
             std::vector<uint8_t> mirrored_data_;
             // Brightness (without the on/off bit) and color bytes (blue, red, green, warm, cold) the
-            // bulb is believed to show; empty if unknown
+            // bulb last confirmed sent (or restored at boot); empty if unknown
             std::vector<uint8_t> shown_;
             // The first write is ESPHome restoring the saved state at boot
             bool baseline_pending_{true};
