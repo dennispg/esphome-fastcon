@@ -57,12 +57,12 @@ namespace esphome
         }
 #endif
 
-        void FastconController::queueCommand(uint32_t light_id_, const std::vector<uint8_t> &data,
+        bool FastconController::queueCommand(uint32_t light_id_, const std::vector<uint8_t> &data,
                                              std::function<void()> on_sent)
         {
 #ifdef USE_FASTCON_DISCOVERY
             if (!this->ready())
-                return;
+                return false;
 #endif
             std::lock_guard<std::mutex> lock(queue_mutex_);
 
@@ -76,11 +76,12 @@ namespace esphome
             {
                 ESP_LOGW(TAG, "Command queue full (size=%u), dropping command for light %u",
                          (unsigned) queue_.size(), (unsigned) light_id_);
-                return;
+                return false;
             }
 
             queue_.push_back(Command{light_id_, data, repeat_count_, std::move(on_sent), ++next_generation_});
             ESP_LOGV(TAG, "Command queued, queue size: %u", (unsigned) queue_.size());
+            return true;
         }
 
         void FastconController::retain_failed_command_(const Command &cmd)
@@ -716,7 +717,7 @@ namespace esphome
         // (package_broadcast_control, package_groupId_scene_control, package_device_groupId). All use
         // command type 5 and the same packet format as single control; only the inner payload differs.
 
-        void FastconController::send_group(uint8_t group_id, const std::vector<uint8_t> &light_data,
+        bool FastconController::send_group(uint8_t group_id, const std::vector<uint8_t> &light_data,
                                            const std::vector<uint8_t> &member_light_ids, std::function<void()> on_sent)
         {
             // inner: ((len+3)<<4)|3, device type 0xA82A (lights, little-endian), group id, light data
@@ -732,7 +733,7 @@ namespace esphome
             // repeats), so an older single-bulb command can't go out after it and undo it. Likewise a
             // pending "on" from starting an effect on this group, which would follow this command.
             drop_queued_(member_light_ids, {GROUP_ON_QUEUE_KEY + group_id});
-            queueCommand(GROUP_QUEUE_KEY + group_id, generate_command(5, 0, inner, true), std::move(on_sent));
+            return queueCommand(GROUP_QUEUE_KEY + group_id, generate_command(5, 0, inner, true), std::move(on_sent));
         }
 
         bool FastconController::send_group_scene(uint8_t group_id, bool flash, uint8_t speed, std::vector<uint8_t> steps,

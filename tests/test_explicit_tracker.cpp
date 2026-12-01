@@ -150,9 +150,61 @@ static void test_group_scene_partial_queue()
     assert(controller.queue_[1].light_id == TestController::GROUP_QUEUE_KEY + 1);
 }
 
+static void test_group_steady_queue(bool full)
+{
+    TestController controller;
+    controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    controller.set_max_queue_size(2);
+    FastconLight member(1);
+    light::LightState member_state;
+    member_state.output = &member;
+    member.setup_state(&member_state);
+    member.set_controller(&controller);
+    controller.register_light(&member);
+    member.write_state(&member_state);
+    controller.clear_queue();
+
+    FastconLight group(0);
+    light::LightState group_state;
+    group_state.output = &group;
+    group.setup_state(&group_state);
+    group.set_controller(&controller);
+    group.set_group_id(2);
+    group.add_member(&member_state);
+    group.write_state(&group_state); // boot restoration
+
+    controller.queueCommand(8, controller.single_control(8, {0xff}));
+    if (full)
+        controller.queueCommand(9, controller.single_control(9, {0xff}));
+    group_state.current_values.set_state(true);
+    group_state.remote_values = group_state.current_values;
+    group.write_state(&group_state);
+    const bool member_on = member_state.current_values.is_on();
+    if (full) {
+        assert(controller.queue_.size() == 2);
+        assert(controller.queue_[0].light_id == 8 && controller.queue_[1].light_id == 9);
+        assert(!member_on);
+        controller.clear_queue();
+        member_state.current_values.set_state(true);
+        member_state.remote_values = member_state.current_values;
+        member.write_state(&member_state);
+        assert(controller.queue_.size() == 1 && controller.queue_[0].light_id == 1);
+    } else {
+        assert(member_on);
+        assert(controller.queue_.size() == 2);
+        assert(controller.queue_[0].light_id == 8);
+        assert(controller.queue_[1].light_id == TestController::GROUP_QUEUE_KEY + 2);
+        member.write_state(&member_state);
+        assert(controller.queue_.size() == 2);
+        assert(controller.queue_[1].light_id == TestController::GROUP_QUEUE_KEY + 2);
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1) {
+        if (std::string(argv[1]) == "group-steady-full") { test_group_steady_queue(true); return 0; }
+        if (std::string(argv[1]) == "group-steady-room") { test_group_steady_queue(false); return 0; }
         if (std::string(argv[1]) == "group-scene-partial-queue") {
             test_group_scene_partial_queue();
             return 0;
@@ -161,6 +213,8 @@ int main(int argc, char **argv)
         test_explicit_on_air_state();
         return 0;
     }
+    test_group_steady_queue(true);
+    test_group_steady_queue(false);
     test_group_scene_partial_queue();
     test_explicit_on_air_state();
     test_explicit_tracker_adopts_state_without_writeback();

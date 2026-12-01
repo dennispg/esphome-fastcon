@@ -320,13 +320,13 @@ namespace esphome
                         for (auto *member : members_for_send)
                             member->shown_ = shown_bytes(sent);
                     };
-                this->controller_->send_group(this->group_id_, sent, this->get_member_ids_(), std::move(on_sent));
+                const bool accepted = this->controller_->send_group(this->group_id_, sent, this->get_member_ids_(), std::move(on_sent));
 
                 const auto &members = this->get_members_();
 
                 // Show the result on the members' entities. Only the end state of a transition is
                 // mirrored, so members don't each run (and send) the intermediate steps.
-                if (state->current_values == state->remote_values)
+                if (accepted && state->current_values == state->remote_values)
                 {
                     for (auto *member : members)
                         member->mirror(state->remote_values, sent);

@@ -84,7 +84,7 @@ namespace esphome
             std::vector<uint8_t> get_light_data(const light::LightColorValues &values);
             std::vector<uint8_t> single_control(uint32_t addr, const std::vector<uint8_t> &light_data);
 
-            void queueCommand(uint32_t light_id_, const std::vector<uint8_t> &data,
+            bool queueCommand(uint32_t light_id_, const std::vector<uint8_t> &data,
                               std::function<void()> on_sent = {});
 
             // While a full-color advertisement awaits GAP confirmation, even an old
@@ -132,7 +132,7 @@ namespace esphome
             // One broadcast that every bulb in the group obeys (group 0 is the app's "All" group).
             // light_data is the same 1- or 6-byte light data as for single control. Commands still
             // queued for member_light_ids are dropped, since the group command supersedes them.
-            void send_group(uint8_t group_id, const std::vector<uint8_t> &light_data,
+            bool send_group(uint8_t group_id, const std::vector<uint8_t> &light_data,
                             const std::vector<uint8_t> &member_light_ids, std::function<void()> on_sent = {});
             // Start one of the bulbs' built-in effects on a group; the bulbs then run it by themselves.
             // flash jumps between the steps, otherwise they fade. speed is 1-100, higher is faster.
