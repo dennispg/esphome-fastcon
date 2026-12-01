@@ -358,7 +358,7 @@ namespace esphome
                 uint8_t state_id = 0;
                 if (decode_heartbeat_state(frame, key, state_id, state) && state_id == id)
                     for (auto *light : this->lights_)
-                        if (light->get_slot() != 0 && light->get_light_id() == id)
+                        if (light->get_light_id() == id)
                             light->adopt_radio_state(state);
                 if (this->discovery_.phase == DiscoveryPhase::RECOVERY)
                 {

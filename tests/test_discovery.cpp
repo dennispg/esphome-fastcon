@@ -1054,6 +1054,72 @@ static void test_fresh_done_keeps_passive_telemetry()
     assert(test_advertisements.size() == ads_before);
 }
 
+static void test_mixed_telemetry_matches_registered_lights()
+{
+    TestController controller;
+    esp32_ble_tracker::ESP32BLETracker tracker;
+    FastconLight slot(0), explicit_light(3);
+    light::LightState slot_state, explicit_state;
+    slot_state.output = &slot;
+    explicit_state.output = &explicit_light;
+    slot.setup_state(&slot_state);
+    explicit_light.setup_state(&explicit_state);
+    slot.set_controller(&controller);
+    explicit_light.set_controller(&controller);
+    slot.set_slot(1);
+    slot.bind_slot(2);
+    controller.register_light(&slot);
+    controller.register_light(&explicit_light);
+    controller.set_discovery(&tracker, 1, 30);
+    controller.tracker_ = &tracker;
+    controller.mesh_key_ = {0x31, 0x32, 0x33, 0x34};
+    controller.discovery_.phase = DiscoveryPhase::DONE;
+    const auto ads_before = test_advertisements.size();
+
+    receive(controller, state_heartbeat(controller.mesh_key_, 5, 0xff));
+    assert(!slot_state.current_values.is_on() && !explicit_state.current_values.is_on());
+    assert(controller.is_queue_empty() && test_advertisements.size() == ads_before);
+
+    receive(controller, state_heartbeat(controller.mesh_key_, 2, 0xff));
+    assert(slot_state.current_values.is_on() && !explicit_state.current_values.is_on());
+    slot.write_state(&slot_state);
+    assert(controller.is_queue_empty() && test_advertisements.size() == ads_before);
+
+    receive(controller, state_heartbeat(controller.mesh_key_, 3, 0xff));
+    assert(slot_state.current_values.is_on() && explicit_state.current_values.is_on());
+    explicit_light.write_state(&explicit_state);
+    assert(controller.is_queue_empty() && test_advertisements.size() == ads_before);
+}
+
+static void test_explicit_key_telemetry_matches_registered_lights()
+{
+    TestController controller;
+    controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    FastconLight first(2), second(3);
+    light::LightState first_state, second_state;
+    first_state.output = &first;
+    second_state.output = &second;
+    first.setup_state(&first_state);
+    second.setup_state(&second_state);
+    first.set_controller(&controller);
+    second.set_controller(&controller);
+    controller.register_light(&first);
+    controller.register_light(&second);
+    const auto ads_before = test_advertisements.size();
+
+    receive(controller, state_heartbeat(controller.mesh_key_, 2, 0xff));
+    assert(first_state.current_values.is_on() && !second_state.current_values.is_on());
+    first.write_state(&first_state);
+    assert(controller.is_queue_empty() && test_advertisements.size() == ads_before);
+    receive(controller, state_heartbeat(controller.mesh_key_, 3, 0xff));
+    assert(first_state.current_values.is_on() && second_state.current_values.is_on());
+    second.write_state(&second_state);
+    assert(controller.is_queue_empty() && test_advertisements.size() == ads_before);
+    receive(controller, state_heartbeat(controller.mesh_key_, 5, 0x00));
+    assert(first_state.current_values.is_on() && second_state.current_values.is_on());
+    assert(controller.is_queue_empty() && test_advertisements.size() == ads_before);
+}
+
 static void test_on_air_state()
 {
     TestController controller;
@@ -1548,7 +1614,9 @@ int main(int argc, char **argv)
     }
     if (argc > 1) {
         const std::string which(argv[1]);
-        if (which == "group-preeffect-drop") test_group_scene_preeffect_drop_drops_scene();
+        if (which == "mixed-telemetry") test_mixed_telemetry_matches_registered_lights();
+        else if (which == "explicit-key-telemetry") test_explicit_key_telemetry_matches_registered_lights();
+        else if (which == "group-preeffect-drop") test_group_scene_preeffect_drop_drops_scene();
         else if (which == "start-mixed") test_start_mixed_failures_accumulate();
         else if (which == "start-persistent") test_start_persistent_rejection();
         else if (which == "start-single") test_start_single_rejection_paced_recovery();
@@ -1572,6 +1640,8 @@ int main(int argc, char **argv)
         else return 2;
         return 0;
     }
+    test_mixed_telemetry_matches_registered_lights();
+    test_explicit_key_telemetry_matches_registered_lights();
     test_config_immediate_failure_retry();
     test_config_async_failure_no_sent();
     test_done_telemetry_failure_keeps_heartbeats();
