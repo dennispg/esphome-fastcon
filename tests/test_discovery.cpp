@@ -605,6 +605,109 @@ static void test_config_async_failure_no_sent()
     }
 }
 
+static void test_start_persistent_rejection()
+{
+    TestController controller;
+    controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    const auto first = controller.single_control(1, {0xff});
+    const auto second = controller.single_control(2, {0xff});
+    controller.queueCommand(1, first);
+    controller.queueCommand(2, second);
+    test_start_advertise_result = 1;
+    const auto starts = test_start_advertise_calls;
+    const auto configs = test_advertisements.size();
+    for (int i = 0; i < 100; i++)
+    {
+        controller.loop();
+        test_now += 10;
+    }
+    test_start_advertise_result = ESP_OK;
+    assert(test_start_advertise_calls - starts <= 4 && "start rejections must be paced at 250ms or slower");
+    unsigned first_attempts = 0, second_attempts = 0;
+    for (size_t i = configs; i < test_advertisements.size(); i++)
+    {
+        const auto &ad = test_advertisements[i];
+        const std::vector<uint8_t> payload(ad.begin() + 7, ad.end());
+        first_attempts += payload == first;
+        second_attempts += payload == second;
+    }
+    assert(first_attempts > 0 && first_attempts <= 4 && second_attempts > 0 &&
+           "persistent rejection must give the later command a start attempt");
+}
+
+static void test_start_single_rejection_paced_recovery()
+{
+    TestController controller;
+    controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    int sent = 0;
+    controller.queueCommand(1, controller.single_control(1, {0xff}), [&] { ++sent; });
+    test_start_advertise_result = 1;
+    const auto starts = test_start_advertise_calls;
+    controller.loop();
+    test_start_advertise_result = ESP_OK;
+    test_now += 10;
+    controller.loop();
+    assert(test_start_advertise_calls == starts + 1 && sent == 0 && "single rejected start must back off");
+    test_now += 250;
+    const auto frames = drain_controls(controller);
+    assert(frames.size() == 1 && frames[0][1] == 1 && sent == 1 && "retry sends exactly once");
+}
+
+static void test_group_scene_preeffect_drop_drops_scene()
+{
+    TestController controller;
+    controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    controller.set_repeat_count(1);
+    assert(controller.send_group_scene(1, false, 50, {0x22}, {1, 2}));
+    assert(controller.queue_.size() == 2);
+    const auto on = controller.queue_[0].data;
+    const auto scene = controller.queue_[1].data;
+    const auto configs = test_advertisements.size();
+    test_start_advertise_result = 1;
+    for (int i = 0; i < 3; i++) {
+        controller.loop();
+        test_now += 250;
+    }
+    test_start_advertise_result = ESP_OK;
+    assert(controller.queue_.empty() && "dropped group pre-effect must also drop its scene");
+    for (size_t i = configs; i < test_advertisements.size(); i++) {
+        const auto &ad = test_advertisements[i];
+        assert(std::vector<uint8_t>(ad.begin() + 7, ad.end()) == on);
+    }
+    controller.queueCommand(3, controller.single_control(3, {0xff}));
+    const auto frames = drain_controls(controller);
+    assert(frames.size() == 1 && frames[0][1] == 3 && controller.queue_.empty());
+    for (size_t i = configs; i < test_advertisements.size(); i++) {
+        const auto &ad = test_advertisements[i];
+        assert(std::vector<uint8_t>(ad.begin() + 7, ad.end()) != scene);
+    }
+}
+
+static void test_start_mixed_failures_accumulate()
+{
+    TestController controller;
+    controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    controller.set_repeat_count(1);
+    int sent = 0;
+    controller.queueCommand(1, controller.single_control(1, {0xff}), [&] { ++sent; });
+    test_start_advertise_result = 1;
+    for (int i = 0; i < 2; i++) {
+        controller.loop();
+        test_now += 250;
+    }
+    assert(controller.queue_.size() == 1);
+    test_start_advertise_result = ESP_OK;
+    controller.loop();
+    esp_ble_gap_cb_param_t failed{};
+    failed.adv_start_cmpl.status = 1;
+    controller.gap_event_handler(ESP_GAP_BLE_ADV_START_COMPLETE_EVT, &failed);
+    assert(controller.queue_.size() == 1 && sent == 0);
+    test_start_advertise_result = 1;
+    controller.loop();
+    test_start_advertise_result = ESP_OK;
+    assert(controller.queue_.empty() && sent == 0 && "async start failure must preserve synchronous rejection count");
+}
+
 static void test_start_failure_retry()
 {
     for (int repeat : {1, 2})
@@ -1445,7 +1548,11 @@ int main(int argc, char **argv)
     }
     if (argc > 1) {
         const std::string which(argv[1]);
-        if (which == "config-immediate") test_config_immediate_failure_retry();
+        if (which == "group-preeffect-drop") test_group_scene_preeffect_drop_drops_scene();
+        else if (which == "start-mixed") test_start_mixed_failures_accumulate();
+        else if (which == "start-persistent") test_start_persistent_rejection();
+        else if (which == "start-single") test_start_single_rejection_paced_recovery();
+        else if (which == "config-immediate") test_config_immediate_failure_retry();
         else if (which == "config-async") test_config_async_failure_no_sent();
         else if (which == "sequence-phase2") test_sequence_reboot_phase2();
         else if (which == "sequence-save-failure") test_sequence_save_failure_phase2();
@@ -1480,6 +1587,10 @@ int main(int argc, char **argv)
     test_rejected_key_preserves_factory_retry();
     test_discovery_exit_no_control_frames();
     test_discovery_exit_optin();
+    test_start_persistent_rejection();
+    test_start_single_rejection_paced_recovery();
+    test_group_scene_preeffect_drop_drops_scene();
+    test_start_mixed_failures_accumulate();
     test_start_failure_retry();
     test_async_start_failure_retry();
     test_key_change_inflight_completion();

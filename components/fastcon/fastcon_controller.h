@@ -222,7 +222,9 @@ namespace esphome
                 uint8_t sends_left;
                 std::function<void()> on_sent{};
                 uint64_t generation{0};
+                uint8_t start_rejections{0};
             };
+            static constexpr uint8_t MAX_START_REJECTIONS = 3;
 
             void retain_failed_command_(const Command &cmd); // queue_mutex_ held
             void finish_active_command_();

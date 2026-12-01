@@ -96,6 +96,22 @@ namespace esphome
                 ESP_LOGW(TAG, "Dropping failed command for light %u superseded by a newer command", (unsigned) cmd.light_id);
                 return;
             }
+            if (cmd.start_rejections >= MAX_START_REJECTIONS)
+            {
+                // Drop rather than reorder: a later group may overlap this command.
+                if (cmd.light_id >= GROUP_ON_QUEUE_KEY && cmd.light_id < GROUP_ON_QUEUE_KEY + 0x10000)
+                {
+                    const uint32_t group_id = cmd.light_id - GROUP_ON_QUEUE_KEY;
+                    queue_.erase(std::remove_if(queue_.begin(), queue_.end(),
+                                                [&](const Command &c) { return c.light_id == GROUP_QUEUE_KEY + group_id; }),
+                                 queue_.end());
+                    ESP_LOGW(TAG, "Dropping group %u effect pre-effect and its scene after repeated advertising start rejection",
+                             (unsigned) group_id);
+                }
+                else
+                    ESP_LOGW(TAG, "Dropping command for light %u after repeated advertising start rejection", (unsigned) cmd.light_id);
+                return;
+            }
             if (queue_.size() >= max_queue_size_)
             {
                 // Everything queued is newer; drop this failed front command rather than evicting a newer write.
@@ -123,8 +139,13 @@ namespace esphome
                 if (!this->active_start_ok_)
                     this->adv_state_ = AdvertiseState::IDLE;
             }
-            else if (this->active_on_sent_)
-                this->active_on_sent_();
+            else
+            {
+                // Synchronous rejections survive async failures until both completions succeed.
+                this->active_command_.start_rejections = 0;
+                if (this->active_on_sent_)
+                    this->active_on_sent_();
+            }
             this->active_on_sent_ = {};
             this->active_command_pending_ = false;
         }
@@ -346,6 +367,7 @@ namespace esphome
                     {
                         Command again = cmd;
                         again.sends_left--;
+                        again.start_rejections = 0;
                         queue_.push_back(again);
                     }
                 }
@@ -433,6 +455,9 @@ namespace esphome
                     if (this->tracker_ != nullptr && !this->ready())
                         this->discovery_failed_ = true;
 #endif
+                    this->active_command_.start_rejections++;
+                    this->config_retry_pending_ = true;
+                    this->config_retry_at_ = now;
                     this->active_start_done_ = true;
                     this->active_start_ok_ = false;
                     this->adv_state_ = AdvertiseState::IDLE;
