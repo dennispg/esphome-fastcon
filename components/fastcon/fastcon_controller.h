@@ -225,6 +225,14 @@ namespace esphome
             };
 
             void retain_failed_command_(const Command &cmd); // queue_mutex_ held
+            void finish_active_command_();
+            bool active_raw_done_{false};
+            bool active_raw_ok_{false};
+            bool active_start_done_{false};
+            bool active_start_ok_{false};
+            bool config_retry_pending_{false};
+            uint32_t config_retry_at_{0};
+            static constexpr uint32_t CONFIG_RETRY_MS = 250;
             uint64_t next_generation_{0};
             Command active_command_{};
             bool active_command_pending_{false};

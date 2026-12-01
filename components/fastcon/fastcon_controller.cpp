@@ -106,6 +106,29 @@ namespace esphome
             queue_.push_front(cmd);
         }
 
+        void FastconController::finish_active_command_()
+        {
+            if (!this->active_command_pending_ || !this->active_raw_done_ || !this->active_start_done_)
+                return;
+            if (!this->active_raw_ok_ || !this->active_start_ok_)
+            {
+                std::lock_guard<std::mutex> lock(queue_mutex_);
+                if (!this->active_command_superseded_)
+                    this->retain_failed_command_(this->active_command_);
+                if (!this->active_raw_ok_)
+                {
+                    this->config_retry_pending_ = true;
+                    this->config_retry_at_ = millis();
+                }
+                if (!this->active_start_ok_)
+                    this->adv_state_ = AdvertiseState::IDLE;
+            }
+            else if (this->active_on_sent_)
+                this->active_on_sent_();
+            this->active_on_sent_ = {};
+            this->active_command_pending_ = false;
+        }
+
         void FastconController::clear_queue()
         {
             std::lock_guard<std::mutex> lock(queue_mutex_);
@@ -190,6 +213,12 @@ namespace esphome
                     ESP_LOGW(TAG, "Bluetooth controller rejected the advertising data (status %d)",
                              (int) param->adv_data_raw_cmpl.status);
                 }
+                if (this->active_command_pending_)
+                {
+                    this->active_raw_done_ = true;
+                    this->active_raw_ok_ = param->adv_data_raw_cmpl.status == ESP_BT_STATUS_SUCCESS;
+                    this->finish_active_command_();
+                }
                 break;
             case ESP_GAP_BLE_ADV_START_COMPLETE_EVT:
                 if (param->adv_start_cmpl.status != ESP_BT_STATUS_SUCCESS)
@@ -200,24 +229,15 @@ namespace esphome
 #endif
                     ESP_LOGW(TAG, "Bluetooth controller failed to start advertising (status %d)",
                              (int) param->adv_start_cmpl.status);
-                    if (this->active_command_pending_)
-                    {
-                        std::lock_guard<std::mutex> lock(queue_mutex_);
-                        if (this->active_command_superseded_)
-                            ESP_LOGW(TAG, "Dropping failed command that was superseded");
-                        else
-                            this->retain_failed_command_(this->active_command_);
-                        this->adv_state_ = AdvertiseState::IDLE;
-                    }
                 }
                 else
-                {
-                    if (this->active_on_sent_)
-                        this->active_on_sent_();
                     ESP_LOGV(TAG, "Bluetooth controller confirmed advertising started");
+                if (this->active_command_pending_)
+                {
+                    this->active_start_done_ = true;
+                    this->active_start_ok_ = param->adv_start_cmpl.status == ESP_BT_STATUS_SUCCESS;
+                    this->finish_active_command_();
                 }
-                this->active_on_sent_ = {};
-                this->active_command_pending_ = false;
                 break;
             case ESP_GAP_BLE_ADV_STOP_COMPLETE_EVT:
                 if (this->adv_state_ != AdvertiseState::STOPPING)
@@ -303,7 +323,11 @@ namespace esphome
             {
             case AdvertiseState::IDLE:
             {
-                std::lock_guard<std::mutex> lock(queue_mutex_);
+                if (this->active_command_pending_ ||
+                    (this->config_retry_pending_ && now - this->config_retry_at_ < CONFIG_RETRY_MS))
+                    return;
+                this->config_retry_pending_ = false;
+                std::unique_lock<std::mutex> lock(queue_mutex_);
                 if (queue_.empty())
                     return;
 
@@ -376,6 +400,14 @@ namespace esphome
                 memcpy(&adv_data_raw[adv_data_len], cmd.data.data(), cmd.data.size());
                 adv_data_len += cmd.data.size();
 
+                this->active_command_ = cmd;
+                this->active_command_pending_ = true;
+                this->active_command_superseded_ = false;
+                this->active_on_sent_ = cmd.on_sent;
+                this->active_raw_done_ = false;
+                this->active_raw_ok_ = false;
+                this->active_start_done_ = false;
+                this->active_start_ok_ = false;
                 esp_err_t err = esp_ble_gap_config_adv_data_raw(adv_data_raw, adv_data_len);
                 if (err != ESP_OK)
                 {
@@ -384,13 +416,16 @@ namespace esphome
                         this->discovery_failed_ = true;
 #endif
                     ESP_LOGW(TAG, "Error setting raw advertisement data (err=%d): %s", err, esp_err_to_name(err));
+                    this->active_command_pending_ = false;
+                    this->active_on_sent_ = {};
+                    this->retain_failed_command_(cmd);
+                    this->config_retry_pending_ = true;
+                    this->config_retry_at_ = now;
                     return;
                 }
 
-                this->active_command_ = cmd;
-                this->active_command_pending_ = true;
-                this->active_command_superseded_ = false;
-                this->active_on_sent_ = cmd.on_sent;
+                adv_state_ = AdvertiseState::ADVERTISING;
+                state_start_time_ = now;
                 err = esp_ble_gap_start_advertising(&adv_params);
                 if (err != ESP_OK)
                 {
@@ -398,15 +433,15 @@ namespace esphome
                     if (this->tracker_ != nullptr && !this->ready())
                         this->discovery_failed_ = true;
 #endif
-                    this->active_on_sent_ = {};
-                    this->active_command_pending_ = false;
-                    this->retain_failed_command_(cmd);
+                    this->active_start_done_ = true;
+                    this->active_start_ok_ = false;
+                    this->adv_state_ = AdvertiseState::IDLE;
                     ESP_LOGW(TAG, "Error starting advertisement (err=%d): %s", err, esp_err_to_name(err));
+                    lock.unlock();
+                    this->finish_active_command_();
                     return;
                 }
 
-                adv_state_ = AdvertiseState::ADVERTISING;
-                state_start_time_ = now;
                 ESP_LOGV(TAG, "Started advertising for light %u (%d sends left)", (unsigned) cmd.light_id, cmd.sends_left - 1);
                 break;
             }

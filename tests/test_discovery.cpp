@@ -38,10 +38,32 @@ public:
     using FastconController::adv_state_;
     using FastconController::AdvertiseState;
     bool auto_stop_completion{true};
+    bool auto_raw_completion{true};
+    bool start_completion_pending{false};
+    void gap_event_handler(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param)
+    {
+        if (event == ESP_GAP_BLE_ADV_START_COMPLETE_EVT)
+            start_completion_pending = false;
+        FastconController::gap_event_handler(event, param);
+    }
     void loop() override
     {
         const auto calls = test_stop_advertising_calls;
+        const auto starts = test_start_advertise_calls;
+        const auto configs = test_advertisements.size();
         FastconController::loop();
+        if (auto_raw_completion && configs != test_advertisements.size() && test_advertise_result == ESP_OK)
+        {
+            esp_ble_gap_cb_param_t raw{};
+            gap_event_handler(ESP_GAP_BLE_ADV_DATA_RAW_SET_COMPLETE_EVT, &raw);
+        }
+        if (starts != test_start_advertise_calls && test_start_advertise_result == ESP_OK)
+            start_completion_pending = true;
+        if (calls != test_stop_advertising_calls && start_completion_pending)
+        {
+            esp_ble_gap_cb_param_t started{};
+            gap_event_handler(ESP_GAP_BLE_ADV_START_COMPLETE_EVT, &started);
+        }
         if (auto_stop_completion && calls != test_stop_advertising_calls && test_stop_advertising_result == ESP_OK)
         {
             esp_ble_gap_cb_param_t stopped{};
@@ -506,6 +528,81 @@ static void test_replaced_repeats_and_single_light()
     frames = drain_controls(controller);
     assert(frames.size() == 1);
     assert(frames[0][1] == 1 && frames[0][2] == 0);
+}
+
+class TestLight : public FastconLight
+{
+public:
+    using FastconLight::FastconLight;
+    using FastconLight::shown_;
+};
+
+static void test_config_immediate_failure_retry()
+{
+    TestController controller;
+    controller.set_repeat_count(1);
+    int sent = 0;
+    controller.queueCommand(1, controller.single_control(1, {0xff}), [&] { ++sent; });
+    const auto starts = test_start_advertise_calls;
+    test_advertise_result = 1;
+    controller.loop();
+    assert(sent == 0 && controller.queue_.size() == 1 && "immediate config failure retains command");
+    assert(test_start_advertise_calls == starts);
+    const auto configs = test_advertisements.size();
+    for (int i = 0; i < 10; i++) controller.loop();
+    assert(test_advertisements.size() == configs && "config retries are paced");
+    test_now += 1000;
+    controller.loop();
+    assert(test_advertisements.size() == configs + 1 && controller.queue_.size() == 1 && sent == 0);
+    test_advertise_result = ESP_OK;
+    controller.loop();
+    assert(test_start_advertise_calls == starts);
+    test_now += 1000;
+    const auto frames = drain_controls(controller);
+    assert(frames.size() == 1 && sent == 1);
+}
+
+static void test_config_async_failure_no_sent()
+{
+    for (bool start_first : {false, true})
+    {
+        TestController controller;
+        controller.auto_raw_completion = false;
+        TestLight bulb(1);
+        bulb.set_controller(&controller);
+        light::LightState state;
+        bulb.setup_state(&state);
+        state.current_values.red = 0;
+        bulb.write_state(&state);
+        const auto before = bulb.shown_;
+        state.current_values.state = true;
+        state.current_values.red = 1;
+        bulb.write_state(&state);
+        assert(controller.queue_.size() == 1);
+        int sent = 0;
+        auto &cmd = controller.queue_.front();
+        auto color_sent = cmd.on_sent;
+        assert(color_sent);
+        cmd.on_sent = [&] { ++sent; color_sent(); };
+        controller.loop();
+        esp_ble_gap_cb_param_t raw{};
+        raw.adv_data_raw_cmpl.status = 1;
+        esp_ble_gap_cb_param_t started{};
+        if (start_first)
+        {
+            controller.gap_event_handler(ESP_GAP_BLE_ADV_START_COMPLETE_EVT, &started);
+            assert(sent == 0 && bulb.shown_ == before);
+        }
+        controller.gap_event_handler(ESP_GAP_BLE_ADV_DATA_RAW_SET_COMPLETE_EVT, &raw);
+        if (!start_first)
+            controller.gap_event_handler(ESP_GAP_BLE_ADV_START_COMPLETE_EVT, &started);
+        assert(sent == 0 && "rejected payload must not trigger on_sent");
+        assert(bulb.shown_ == before && "rejected payload must not change sent-color cache");
+        assert(controller.queue_.size() == 1 && "asynchronous config failure retains command");
+        controller.auto_raw_completion = true;
+        const auto frames = drain_controls(controller);
+        assert(frames.size() == 1 && sent == 1 && bulb.shown_ != before);
+    }
 }
 
 static void test_start_failure_retry()
@@ -1348,7 +1445,9 @@ int main(int argc, char **argv)
     }
     if (argc > 1) {
         const std::string which(argv[1]);
-        if (which == "sequence-phase2") test_sequence_reboot_phase2();
+        if (which == "config-immediate") test_config_immediate_failure_retry();
+        else if (which == "config-async") test_config_async_failure_no_sent();
+        else if (which == "sequence-phase2") test_sequence_reboot_phase2();
         else if (which == "sequence-save-failure") test_sequence_save_failure_phase2();
         else if (which == "done-failure") test_done_telemetry_failure_keeps_heartbeats();
         else if (which == "multi-id") test_multiple_ids_in_one_scan();
@@ -1366,6 +1465,8 @@ int main(int argc, char **argv)
         else return 2;
         return 0;
     }
+    test_config_immediate_failure_retry();
+    test_config_async_failure_no_sent();
     test_done_telemetry_failure_keeps_heartbeats();
     test_multiple_ids_in_one_scan();
     test_on_air_state();
