@@ -654,6 +654,26 @@ namespace esphome
                     this->save_discovery_();
                 this->finish_factory_phase_();
             }
+            if (this->discovery_failed_ && (this->discovery_stopped_ ||
+                this->discovery_.phase == DiscoveryPhase::DONE || this->discovery_.phase == DiscoveryPhase::FAILED))
+            {
+                if (!this->failure_reported_)
+                {
+                    ESP_LOGW(TAG, "Discovery failed; progress and pending keys retained, retrying in 10s");
+                    this->discovery_retry_started_ = now;
+                    this->failure_reported_ = true;
+                }
+                if (now - this->discovery_retry_started_ >= DISCOVERY_RETRY_MS)
+                {
+                    if (this->save_discovery_())
+                    {
+                        this->discovery_failed_ = false;
+                        this->failure_reported_ = false;
+                    }
+                    else
+                        this->discovery_retry_started_ = now;
+                }
+            }
             if (this->discovery_.phase == DiscoveryPhase::DONE && !this->discovery_stopped_ &&
                 this->claimed_count_() > 0)
             {

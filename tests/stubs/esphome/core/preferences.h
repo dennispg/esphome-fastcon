@@ -8,6 +8,8 @@
 namespace esphome {
 inline std::map<uint32_t, std::vector<uint8_t>> test_preferences;
 inline bool test_storage_ok = true;
+inline bool test_fail_done_save = false;
+inline std::vector<uint8_t> test_before_done_save;
 inline bool test_preferences_loaded = [] {
     const char *path = std::getenv("FASTCON_TEST_PREFERENCES");
     if (!path) return true;
@@ -49,6 +51,12 @@ public:
     template<typename T> bool save(const T *value) {
         if (!test_storage_ok) return false;
         const auto *bytes = reinterpret_cast<const uint8_t *>(value);
+        // DiscoveryRecord phase is byte 14; fail only its terminal DONE save.
+        if (key == 1 && sizeof(T) == 280 && bytes[14] == 3) {
+            const auto previous = test_preferences.find(key);
+            if (previous != test_preferences.end()) test_before_done_save = previous->second;
+            if (test_fail_done_save) return false;
+        }
         test_preferences[key] = {bytes, bytes + sizeof(T)};
         test_flush_preferences();
         return true;

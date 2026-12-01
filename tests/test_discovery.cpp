@@ -1760,6 +1760,101 @@ static void test_clear_pairing_keeps_runtime_override_key()
     assert(key_sensor.state == "31323334");
 }
 
+// Read the file, not the preference stub's in-memory map, to model a restart.
+static void issue41_reload_store(const std::string &path)
+{
+    test_preferences.clear();
+    std::ifstream in(path, std::ios::binary);
+    uint32_t count = 0;
+    assert(in.read(reinterpret_cast<char *>(&count), sizeof(count)));
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t key = 0, size = 0;
+        assert(in.read(reinterpret_cast<char *>(&key), sizeof(key)));
+        assert(in.read(reinterpret_cast<char *>(&size), sizeof(size)));
+        std::vector<uint8_t> bytes(size);
+        assert(in.read(reinterpret_cast<char *>(bytes.data()), size));
+        test_preferences[key] = bytes;
+    }
+}
+
+static void test_issue41(const std::string &check)
+{
+    const std::string dir = sequence_test_dir();
+    const std::string path = dir + "/issue41.preferences";
+    setenv("FASTCON_TEST_PREFERENCES", path.c_str(), 1);
+    test_preferences.clear();
+    TestController controller;
+    esp32_ble_tracker::ESP32BLETracker tracker;
+    FastconLight slot(0);
+    light::LightState state;
+    slot.set_slot(1);
+    slot.setup_state(&state);
+    slot.set_controller(&controller);
+    controller.register_light(&slot);
+    prepare(controller, tracker, 1);
+    assert(controller.apply_mesh_key("31323334"));
+    controller.discovery_io_ = TestController::DiscoveryIO::SCAN;
+    receive(controller, heartbeat(controller.mesh_key_, 1));
+    test_fail_done_save = check != "pinned";
+    controller.finish_discovery_round_();
+    test_fail_done_save = false;
+    assert(controller.discovery_.phase == DiscoveryPhase::DONE && slot.get_light_id() == 1);
+    issue41_reload_store(path);
+    auto pref = global_preferences->make_preference<DiscoveryRecord>(1, true);
+    DiscoveryRecord saved{};
+    assert(pref.load(&saved) && saved.count == 1 && saved.bulbs[0].claimed);
+    if (check == "pinned") {
+        // The successful terminal save changes only the phase byte.
+        assert(test_before_done_save.size() == sizeof(saved));
+        assert(test_before_done_save[14] == static_cast<uint8_t>(DiscoveryPhase::ENUMERATE));
+        test_before_done_save[14] = static_cast<uint8_t>(DiscoveryPhase::DONE);
+        assert(std::memcmp(&saved, test_before_done_save.data(), sizeof(saved)) == 0);
+        std::remove(path.c_str());
+        rmdir(dir.c_str());
+        unsetenv("FASTCON_TEST_PREFERENCES");
+        return;
+    }
+    assert(saved.phase == DiscoveryPhase::ENUMERATE && controller.discovery_failed_);
+    test_advertisements.clear();
+    for (int i = 0; i < 6000; i++) {
+        test_now += 10;
+        controller.loop();
+        tracker.tick(controller);
+    }
+    assert(test_advertisements.empty() && "no re-enumeration traffic after claim");
+    assert(pref.load(&saved));
+    if (check == "phase" || check == "all")
+        assert(saved.phase == DiscoveryPhase::DONE && "final DONE must be persisted");
+    if (check == "failure" || check == "all")
+        assert(!controller.discovery_failed_ && "persistence recovery must clear failure");
+    if (check == "telemetry" || check == "all") {
+        receive(controller, state_heartbeat(controller.mesh_key_, 1, 0xff));
+        assert(state.current_values.is_on() && "recovered receive gate must adopt telemetry");
+    }
+    issue41_reload_store(path);
+    TestController reboot;
+    esp32_ble_tracker::ESP32BLETracker reboot_tracker;
+    FastconLight restored(0);
+    restored.set_slot(1);
+    restored.set_controller(&reboot);
+    reboot.register_light(&restored);
+    prepare(reboot, reboot_tracker, 1);
+    if (check == "reboot" || check == "all") {
+        assert(reboot.discovery_.phase == DiscoveryPhase::DONE && "reboot must restore DONE");
+        assert(restored.get_light_id() == 1);
+        test_advertisements.clear();
+        for (int i = 0; i < 6000; i++) {
+            test_now += 10;
+            reboot.loop();
+            reboot_tracker.tick(reboot);
+        }
+        assert(test_advertisements.empty() && "reboot must not re-enumerate");
+    }
+    std::remove(path.c_str());
+    rmdir(dir.c_str());
+    unsetenv("FASTCON_TEST_PREFERENCES");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 1) {
@@ -1774,7 +1869,12 @@ int main(int argc, char **argv)
     }
     if (argc > 1) {
         const std::string which(argv[1]);
-        if (which == "color-brightness") test_color_brightness();
+        if (which == "issue41-phase") test_issue41("phase");
+        else if (which == "issue41-failure") test_issue41("failure");
+        else if (which == "issue41-telemetry") test_issue41("telemetry");
+        else if (which == "issue41-reboot") test_issue41("reboot");
+        else if (which == "issue41-pinned") test_issue41("pinned");
+        else if (which == "color-brightness") test_color_brightness();
         else if (which == "color-brightness-non-rgb") test_color_brightness_non_rgb();
         else if (which == "issue37-first") test_lowest_ids_in_one_scan({4, 3, 1, 2});
         else if (which == "issue37-second") test_lowest_ids_in_one_scan({2, 4, 1, 3});
@@ -1807,6 +1907,8 @@ int main(int argc, char **argv)
         else return 2;
         return 0;
     }
+    test_issue41("all");
+    test_issue41("pinned");
     test_color_brightness();
     test_color_brightness_non_rgb();
     test_lowest_ids_in_one_scan({4, 3, 1, 2});
