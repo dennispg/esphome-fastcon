@@ -89,6 +89,7 @@ namespace esphome
             const std::vector<FastconLight *> &get_members_() const;
             // Take values' color and brightness as what the bulb already shows (also for a light that is off)
             void remember_shown_(const light::LightColorValues &values);
+            void remember_sent_(const std::vector<uint8_t> &light_data);
             // A full command whose color and brightness the bulb already shows becomes the short
             // "on + brightness" command, so a plain on/off never sends color, as with the brMesh app.
             // Dimming sends the full command, since some bulbs ignore the short command's brightness

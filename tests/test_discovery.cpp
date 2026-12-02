@@ -619,6 +619,74 @@ static void test_color_scope_keeps_send_members()
            "active and replacement commands retain their own membership snapshots");
 }
 
+static void test_short_group_on_remembers_brightness()
+{
+    for (int result : {0, 1, 2}) // success, rejected raw data, rejected start
+    {
+        TestController controller;
+        controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+        controller.auto_raw_completion = false;
+        TestLight bulb(1), unknown(2), group(0);
+        light::LightState state, unknown_state, group_state;
+        state.output = &bulb;
+        unknown_state.output = &unknown;
+        group_state.output = &group;
+        bulb.setup_state(&state);
+        unknown.setup_state(&unknown_state);
+        group.setup_state(&group_state);
+        bulb.set_controller(&controller);
+        unknown.set_controller(&controller);
+        group.set_controller(&controller);
+        group.set_group_id(1);
+        group.add_member(&state);
+        group.add_member(&unknown_state);
+        controller.register_light(&bulb);
+        controller.register_light(&unknown);
+        controller.register_group(&group);
+        state.current_values.brightness = 0.25f;
+        state.current_values.red = 0;
+        state.remote_values = state.current_values;
+        bulb.write_state(&state);
+        unknown.write_state(&unknown_state);
+        unknown.shown_.clear(); // no confirmed color baseline for this bulb
+        controller.clear_queue();
+        group_state.current_values.brightness = 0.75f;
+        group_state.remote_values = group_state.current_values;
+        group.write_state(&group_state); // restore group baseline without broadcasting
+        const auto before = bulb.shown_;
+        group_state.current_values.state = true;
+        group_state.remote_values = group_state.current_values;
+        group.write_state(&group_state);
+        assert(controller.queue_.size() == 1);
+        const auto command = decode_control(controller.queue_.front().data);
+        assert(command[0] == 0x43 && "plain group on must be short");
+        bulb.write_state(&state); // adapter LightCall::perform does not invoke write_state
+        unknown.write_state(&unknown_state);
+        assert(controller.queue_.size() == 1 && bulb.shown_ == before);
+        assert(!controller.color_in_flight(&bulb) && "short brightness callback is not a pending color");
+        controller.loop();
+        esp_ble_gap_cb_param_t raw{}, started{};
+        raw.adv_data_raw_cmpl.status = result == 1 ? 1 : ESP_BT_STATUS_SUCCESS;
+        started.adv_start_cmpl.status = result == 2 ? 1 : ESP_BT_STATUS_SUCCESS;
+        controller.gap_event_handler(ESP_GAP_BLE_ADV_DATA_RAW_SET_COMPLETE_EVT, &raw);
+        assert(bulb.shown_ == before && "raw completion alone cannot update baseline");
+        controller.gap_event_handler(ESP_GAP_BLE_ADV_START_COMPLETE_EVT, &started);
+        auto expected = before;
+        if (result == 0)
+            expected[0] = command[4] & 0x7f;
+        assert(bulb.shown_ == expected && "confirmed short group on must remember brightness, not group color");
+        assert(unknown.shown_.empty() && "short on cannot invent an unknown color baseline");
+        if (result == 0)
+        {
+            state.current_values.state = false;
+            bulb.write_state(&state);
+            state.current_values.state = true;
+            bulb.write_state(&state);
+            assert(decode_control(controller.queue_.back().data)[0] == 0x22 &&
+                   "plain member off/on after confirmed short group on must stay short");
+        }
+    }
+}
 
 static void test_config_immediate_failure_retry()
 {
@@ -2133,6 +2201,7 @@ int main(int argc, char **argv)
         else if (which == "config-start-shared") test_config_and_start_rejection_share_attempt();
         else if (which == "color-scope") test_color_in_flight_scope();
         else if (which == "color-scope-members") test_color_scope_keeps_send_members();
+        else if (which == "short-group-brightness") test_short_group_on_remembers_brightness();
         else if (which == "sequence-phase2") test_sequence_reboot_phase2();
         else if (which == "sequence-save-failure") test_sequence_save_failure_phase2();
         else if (which == "done-failure") test_done_telemetry_failure_keeps_heartbeats();
@@ -2164,6 +2233,7 @@ int main(int argc, char **argv)
     test_radio_off_preserves_dim_for_plain_on();
     test_color_in_flight_scope();
     test_color_scope_keeps_send_members();
+    test_short_group_on_remembers_brightness();
     test_config_immediate_failure_retry();
     test_config_async_failure_no_sent();
     test_config_async_rejection_cap();

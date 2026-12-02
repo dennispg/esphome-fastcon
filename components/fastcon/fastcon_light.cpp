@@ -209,6 +209,15 @@ namespace esphome
             return shown;
         }
 
+        void FastconLight::remember_sent_(const std::vector<uint8_t> &light_data)
+        {
+            if (light_data.size() == 6)
+                this->shown_ = shown_bytes(light_data);
+            else if (light_data.size() == 1 && (light_data[0] & 0x80) != 0 && !this->shown_.empty())
+                // A short on changes brightness, never the bulb's remembered color.
+                this->shown_[0] = light_data[0] & 0x7f;
+        }
+
         void FastconLight::remember_shown_(const light::LightColorValues &values)
         {
             auto on_values = values;
@@ -325,11 +334,11 @@ namespace esphome
                 const auto sent = this->drop_unchanged_color_(light_data, resent);
                 const auto members_for_send = this->get_members_();
                 std::function<void()> on_sent;
-                if (sent.size() == 6)
+                if (sent.size() == 6 || (sent.size() == 1 && (sent[0] & 0x80) != 0))
                     on_sent = [this, sent, members_for_send]() {
-                        this->shown_ = shown_bytes(sent);
+                        this->remember_sent_(sent);
                         for (auto *member : members_for_send)
-                            member->shown_ = shown_bytes(sent);
+                            member->remember_sent_(sent);
                     };
                 const bool accepted = this->controller_->send_group(this->group_id_, sent, this->get_member_ids_(), std::move(on_sent));
 

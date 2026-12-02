@@ -44,3 +44,25 @@ The native runner now forwards a test selector to the discovery test executable.
   queued callbacks. Queued related colors are now included to preserve the
   full-color safety rule instead of incorrectly allowing a short command.
 - Full native suite: GREEN after the change.
+
+## Confirmed short group-on brightness (#53)
+
+- `FASTCON_SANITIZE=0 bash tests/run_native_tests.sh short-group-brightness`:
+  RED on confirmed short group-on brightness not being remembered; GREEN after
+  extending the confirmed-send callback to update brightness only.
+- Covers success, failed raw completion, failed start, no baseline update before
+  both successful completions, preservation of member colors and unknown
+  baselines, no extra member send, and the member's next plain off/on staying
+  short. Brightness-only callbacks are excluded from pending-color checks.
+- Discovery's one-shot telemetry mirror gating is unchanged. The existing
+  discovery/not-ready mirror regression and both build configurations pass.
+
+## Final gate battery
+
+- Normal native suite: all four runtime executables and both compile checks pass.
+- AddressSanitizer/UBSan: same suite passes, exit 0.
+- `python tests/test_config.py` in the supplied ESPHome venv: 16 tests, OK.
+- `esphome config`: all four test YAMLs pass.
+- Arduino discovery and ESP-IDF discovery: full firmware builds both report
+  `INFO Successfully compiled program.` with exit 0 (ESPHome 2026.11.1).
+- Diff whitespace/security checks are recorded in the delivery summary.
