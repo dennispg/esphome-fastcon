@@ -85,11 +85,12 @@ namespace esphome
             std::vector<uint8_t> single_control(uint32_t addr, const std::vector<uint8_t> &light_data);
 
             bool queueCommand(uint32_t light_id_, const std::vector<uint8_t> &data,
-                              std::function<void()> on_sent = {});
+                              std::function<void()> on_sent = {}, bool changes_color = true,
+                              const std::vector<uint8_t> &member_light_ids = {});
 
-            // While a full-color advertisement awaits GAP confirmation, even an old
-            // baseline cannot safely license a short command.
-            bool color_in_flight() const { return static_cast<bool>(active_on_sent_); }
+            // Pending colors only invalidate baselines for their own bulbs or
+            // overlapping groups, including commands still waiting in the queue.
+            bool color_in_flight(const FastconLight *light) const;
             void clear_queue();
             bool is_queue_empty() const
             {
@@ -225,6 +226,9 @@ namespace esphome
                 std::function<void()> on_sent{};
                 uint64_t generation{0};
                 uint8_t start_rejections{0};
+                // Short group-on callbacks update brightness without changing color.
+                bool changes_color{true};
+                std::vector<uint8_t> member_light_ids{};
             };
             static constexpr uint8_t MAX_START_REJECTIONS = 3;
 

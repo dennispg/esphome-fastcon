@@ -29,3 +29,18 @@ The native runner now forwards a test selector to the discovery test executable.
   completions, capped drop, late completion before retry, no sent callback for
   rejected commands, no stop-event dependency, and light 2 transmitting.
 - Full native suite: GREEN after the change.
+
+## Target-scoped pending color (#52)
+
+- `FASTCON_SANITIZE=0 bash tests/run_native_tests.sh color-scope`: RED on the
+  unrelated active color forcing a full on command; GREEN with target scoping.
+- Ten cases cover active/queued colors for the same bulb, another bulb, a
+  covering group, an unrelated group and group 0. Checks group queries too.
+- `FASTCON_SANITIZE=0 bash tests/run_native_tests.sh color-scope-members`: RED
+  on group 0 with a declared mirror subset missing other targets; GREEN after
+  retaining command membership snapshots. Also covers direct numbered-group
+  sends without a registered group entity and active/replacement memberships.
+- Branch difference: the base checked only the global active callback, not
+  queued callbacks. Queued related colors are now included to preserve the
+  full-color safety rule instead of incorrectly allowing a short command.
+- Full native suite: GREEN after the change.

@@ -225,7 +225,7 @@ namespace esphome
             if (light_data.size() != 6)
                 return light_data;
             auto shown = shown_bytes(light_data);
-            if (shown == this->shown_ && !resent && !this->controller_->color_in_flight())
+            if (shown == this->shown_ && !resent && !this->controller_->color_in_flight(this))
                 return {light_data[0]};
             return light_data;
         }

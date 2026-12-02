@@ -540,6 +540,86 @@ public:
     using FastconLight::shown_;
 };
 
+static void test_color_in_flight_scope()
+{
+    // This branch previously checked the global active callback only. Exercise
+    // active AND queued commands, with own/member colors retained in full.
+    for (bool active : {true, false})
+    {
+        for (int source : {0, 1, 2, 3, 4}) // unrelated, own, member group, unrelated group, all
+        {
+            TestController controller;
+            controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+            TestLight bulb(1), other(2), group(0), unrelated_group(0);
+            light::LightState state, other_state;
+            state.output = &bulb;
+            other_state.output = &other;
+            bulb.set_controller(&controller);
+            other.set_controller(&controller);
+            bulb.setup_state(&state);
+            other.setup_state(&other_state);
+            controller.register_light(&bulb);
+            controller.register_light(&other);
+            group.set_controller(&controller);
+            group.set_group_id(1);
+            group.add_member(&state);
+            controller.register_group(&group);
+            unrelated_group.set_controller(&controller);
+            unrelated_group.set_group_id(2);
+            unrelated_group.add_member(&other_state);
+            controller.register_group(&unrelated_group);
+            bulb.write_state(&state); // remember restored off color
+            controller.clear_queue();
+            if (source < 2)
+            {
+                const auto id = source == 0 ? 2 : 1;
+                controller.queueCommand(id, controller.single_control(id, {0xff, 1, 2, 3, 0, 0}), [] {});
+            }
+            else
+            {
+                const uint8_t id = source == 2 ? 1 : source == 3 ? 2 : 0;
+                controller.send_group(id, {0xff, 1, 2, 3, 0, 0}, source == 3 ? std::vector<uint8_t>{2} :
+                                                                                         std::vector<uint8_t>{1}, [] {});
+            }
+            if (active)
+                controller.loop(); // raw confirmed; start still pending
+            assert(controller.color_in_flight(&group) == (source == 1 || source == 2 || source == 4));
+            assert(controller.color_in_flight(&unrelated_group) == (source == 0 || source == 3 || source == 4));
+            state.current_values.state = true;
+            bulb.write_state(&state);
+            assert(controller.queue_.back().light_id == 1);
+            const auto data = decode_control(controller.queue_.back().data);
+            const bool related = source == 1 || source == 2 || source == 4;
+            assert(data[0] == (related ? 0x72 : 0x22) &&
+                   "only this light's own or covering-group pending color can require full on");
+        }
+    }
+}
+
+static void test_color_scope_keeps_send_members()
+{
+    TestController controller;
+    TestLight bulb(1), other(2), all(0);
+    light::LightState state;
+    state.output = &bulb;
+    bulb.set_controller(&controller);
+    other.set_controller(&controller);
+    all.set_controller(&controller);
+    all.set_group_id(0);
+    all.add_member(&state); // UI mirrors a subset; the broadcast still covers all bulbs
+    controller.queueCommand(2, controller.single_control(2, {0xff, 1, 2, 3, 0, 0}), [] {});
+    assert(controller.color_in_flight(&all) && "group 0 overlaps all targets, not just declared mirrors");
+    controller.clear_queue();
+    controller.send_group(7, {0xff, 1, 2, 3, 0, 0}, {1}, [] {});
+    assert(controller.color_in_flight(&bulb) && !controller.color_in_flight(&other) &&
+           "send_group membership must be available without a registered group entity");
+    controller.loop();
+    controller.send_group(7, {0xff, 1, 2, 3, 0, 0}, {2}, [] {});
+    assert(controller.color_in_flight(&bulb) && controller.color_in_flight(&other) &&
+           "active and replacement commands retain their own membership snapshots");
+}
+
+
 static void test_config_immediate_failure_retry()
 {
     TestController controller;
@@ -2051,6 +2131,8 @@ int main(int argc, char **argv)
         else if (which == "config-async") test_config_async_failure_no_sent();
         else if (which == "config-cap") test_config_async_rejection_cap();
         else if (which == "config-start-shared") test_config_and_start_rejection_share_attempt();
+        else if (which == "color-scope") test_color_in_flight_scope();
+        else if (which == "color-scope-members") test_color_scope_keeps_send_members();
         else if (which == "sequence-phase2") test_sequence_reboot_phase2();
         else if (which == "sequence-save-failure") test_sequence_save_failure_phase2();
         else if (which == "done-failure") test_done_telemetry_failure_keeps_heartbeats();
@@ -2080,6 +2162,8 @@ int main(int argc, char **argv)
     test_mixed_telemetry_matches_registered_lights();
     test_explicit_key_telemetry_matches_registered_lights();
     test_radio_off_preserves_dim_for_plain_on();
+    test_color_in_flight_scope();
+    test_color_scope_keeps_send_members();
     test_config_immediate_failure_retry();
     test_config_async_failure_no_sent();
     test_config_async_rejection_cap();

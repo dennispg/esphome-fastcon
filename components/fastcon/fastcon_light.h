@@ -84,6 +84,7 @@ namespace esphome
             void mirror(const light::LightColorValues &values, const std::vector<uint8_t> &light_data);
 
         protected:
+            friend class FastconController;
             // Declared members, or every single-bulb light for group 0 with none declared
             const std::vector<FastconLight *> &get_members_() const;
             // Take values' color and brightness as what the bulb already shows (also for a light that is off)
