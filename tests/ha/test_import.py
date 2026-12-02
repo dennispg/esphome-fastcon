@@ -185,6 +185,29 @@ async def test_setup_from_the_bridge_adds_what_it_declares(
     assert hass.states.get("light.room") is not None
 
 
+async def test_setup_from_the_bridge_takes_its_mesh_key(
+    hass: HomeAssistant, bridge
+) -> None:
+    register_describe(hass, [*REPORT[:-1], {**REPORT[-1], "mesh_key": "AABBCCDD"}])
+    flow_id = await start_setup(hass, "from_bridge")
+    result = await hass.config_entries.flow.async_configure(flow_id, {"bridge": BRIDGE})
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"] == {"bridge": BRIDGE, "mesh_key": "aabbccdd"}
+    assert len(result["result"].subentries) == 5
+
+
+async def test_setup_from_a_bridge_that_reports_no_key_asks_for_it(
+    hass: HomeAssistant, bridge
+) -> None:
+    register_describe(hass, REPORT)
+    flow_id = await start_setup(hass, "from_bridge")
+    result = await hass.config_entries.flow.async_configure(flow_id, {"bridge": BRIDGE})
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"mesh_key": "bridge_without_key"}
+
+
 async def test_setup_from_a_bridge_that_cannot_report(
     hass: HomeAssistant, bridge
 ) -> None:

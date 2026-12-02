@@ -37,7 +37,7 @@ from .const import (
     SENT_EVENT,
 )
 from .effects import normalize_effects
-from .protocol import BulbIdentity, CommandEncoder
+from .protocol import BulbIdentity, CommandEncoder, parse_mesh_key
 
 # Queue keys next to the 1-255 light ids, the same ones the firmware uses, so each
 # group and each bulb's set-group command has its own "newest wins" slot
@@ -61,6 +61,9 @@ class Described:
     # Each is (title, data)
     lights: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     groups: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+    # The key those lights are controlled with, as 8 hex characters. None from a
+    # device that has no key, or whose firmware doesn't report it.
+    mesh_key: str | None = None
 
 
 def _kind(event: dict[str, Any]) -> str:
@@ -125,6 +128,8 @@ def parse_described(events: list[dict[str, Any]]) -> Described:
                         "steps": list(bytes.fromhex(event["steps"])),
                     }
                 )
+            elif kind == "done" and "mesh_key" in event:
+                described.mesh_key = parse_mesh_key(str(event["mesh_key"])).hex()
         except (KeyError, ValueError):
             continue
 

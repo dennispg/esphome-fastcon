@@ -194,23 +194,28 @@ class FastconConfigFlow(ConfigFlow, domain=DOMAIN):
                         if not given:
                             errors[CONF_MESH_KEY] = "export_without_key"
 
+            elif step_id == "from_bridge":
+                try:
+                    # Describing needs no key, and the bridge reports its own
+                    described = await FastconBridge(
+                        self.hass, user_input[CONF_BRIDGE], bytes(4)
+                    ).async_describe()
+                except HomeAssistantError as err:
+                    errors["base"] = err.translation_key or "describe_timeout"
+                else:
+                    # The bridge's key is the one its lights obey
+                    given = described.mesh_key or given
+                    if not described.lights and not described.groups:
+                        errors["base"] = "bridge_declares_nothing"
+                    elif not given:
+                        errors[CONF_MESH_KEY] = "bridge_without_key"
+
             mesh_key = None
             if not errors:
                 try:
                     mesh_key = parse_mesh_key(given).hex()
                 except ValueError:
                     errors[CONF_MESH_KEY] = "invalid_mesh_key"
-
-            if mesh_key is not None and step_id == "from_bridge":
-                try:
-                    described = await FastconBridge(
-                        self.hass, user_input[CONF_BRIDGE], bytes.fromhex(mesh_key)
-                    ).async_describe()
-                except HomeAssistantError as err:
-                    errors["base"] = err.translation_key or "describe_timeout"
-                else:
-                    if not described.lights and not described.groups:
-                        errors["base"] = "bridge_declares_nothing"
 
             if mesh_key is not None and not errors:
                 data = {CONF_BRIDGE: user_input[CONF_BRIDGE], CONF_MESH_KEY: mesh_key}
@@ -234,6 +239,9 @@ class FastconConfigFlow(ConfigFlow, domain=DOMAIN):
         if step_id == "app_export":
             fields.update(_EXPORT_FIELDS)
             # Only for an export that holds no key
+            fields[vol.Optional(CONF_MESH_KEY)] = TextSelector()
+        elif step_id == "from_bridge":
+            # Only for a bridge whose firmware doesn't report its key
             fields[vol.Optional(CONF_MESH_KEY)] = TextSelector()
         else:
             fields[vol.Required(CONF_MESH_KEY)] = TextSelector()

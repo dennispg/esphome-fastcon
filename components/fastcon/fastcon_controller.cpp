@@ -301,12 +301,19 @@ namespace esphome
                     });
                 }
             }
-            this->describe_queue_.push_back({
+            std::map<std::string, std::string> done{
                 {"request", request_text},
                 {"type", "done"},
                 {"lights", std::to_string(this->lights_.size())},
                 {"groups", std::to_string(this->groups_.size())},
-            });
+            };
+            // The key the lights above are controlled with, so Home Assistant can take them
+            // over without it being typed in again. It goes to whoever can call this action,
+            // which is whoever can already control these lights through this device.
+            if (this->has_mesh_key_)
+                done["mesh_key"] = vector_to_hex_string(
+                    std::vector<uint8_t>(this->mesh_key_.begin(), this->mesh_key_.end()));
+            this->describe_queue_.push_back(std::move(done));
             ESP_LOGD(TAG, "Describing %u lights and %u groups", (unsigned) this->lights_.size(),
                      (unsigned) this->groups_.size());
         }

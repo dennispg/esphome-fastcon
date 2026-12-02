@@ -96,7 +96,11 @@ namespace esphome
             // How many times each command is broadcast (interleaved across lights)
             void set_repeat_count(uint8_t count) { repeat_count_ = count < 1 ? 1 : count; }
 
-            void set_mesh_key(std::array<uint8_t, 4> key) { mesh_key_ = key; }
+            void set_mesh_key(std::array<uint8_t, 4> key)
+            {
+                mesh_key_ = key;
+                has_mesh_key_ = true;
+            }
             void set_adv_interval_min(uint16_t val) { adv_interval_min_ = val; }
             void set_adv_interval_max(uint16_t val)
             {
@@ -259,6 +263,8 @@ namespace esphome
             std::vector<uint8_t> generate_command(uint8_t n, uint32_t light_id_, const std::vector<uint8_t> &data, bool forward = true);
 
             std::array<uint8_t, 4> mesh_key_{};
+            // A controller that is only a radio bridge has none
+            bool has_mesh_key_{false};
 
             uint16_t adv_interval_min_{0x20};
             uint16_t adv_interval_max_{0x40};

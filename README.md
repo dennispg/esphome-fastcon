@@ -374,9 +374,9 @@ The device answers with `esphome.fastcon_config` events, one for each light, gro
 | `light` | `name`, `light_id`, and `rgb`, `white`, `color_temperature` (the three `supports_*` options, as `1` or `0`) |
 | `group` | `name`, `group_id`, `members` (light IDs separated by commas), and the same three options |
 | `effect` | `group_id`, `name`, `mode` (`flash` or `fade`), `speed`, `steps` (hex, one byte per step) |
-| `done` | `lights` and `groups`: how many of each were reported |
+| `done` | `lights` and `groups`: how many of each were reported, and `mesh_key` (8 hex characters) if the controller has one |
 
-The mesh key is not reported.
+The mesh key is included so the integration can take the lights over without it being typed in again. It goes to whoever can call the action. That is whoever can already control these lights through the device, but the key also lets them control the bulbs without it, so this is one more reason to set an API encryption key.
 
 ### Sharing bulbs with YAML lights
 
@@ -432,7 +432,7 @@ Use it or the YAML lights above for a given bulb, not both.
 
 4. Pick where the mesh's lights should come from:
    - **The brMesh app.** Paste its Share QR code's text, or give its backup file. The mesh key is read from it, and its lights are added with their names, IDs and bulb types. See [Importing from the brMesh app](#importing-from-the-brmesh-app).
-   - **The lights in the bridge's ESPHome YAML.** For a bridge that still has its `light:` entries. Type the [mesh key](#finding-your-mesh-key) from its YAML, and the bridge reports its lights, groups and effects. See [Moving over from YAML lights](#moving-over-from-yaml-lights). The YAML itself can't be pasted in.
+   - **The lights in the bridge's ESPHome YAML.** For a bridge that still has its `mesh_key:` and `light:` entries. The bridge reports its mesh key, lights, groups and effects, so there is nothing to type. See [Moving over from YAML lights](#moving-over-from-yaml-lights). The YAML itself can't be pasted in.
    - **Nowhere yet.** Type the mesh key. Then, on the FastCon entry, use **Add light** for each bulb (a name, its light ID from 1 to 255, and which LEDs it has) and optionally **Add group** for each group (a name, the group ID, its member lights and its effects).
 
 Lights and groups can be changed later from their menu on the FastCon entry.
@@ -474,7 +474,7 @@ The export is encrypted with a key that is the same in every copy of the app, so
 If the ESP32 already has your lights in its YAML, the integration can read them from it, so nothing has to be typed in again:
 
 1. Add `bridge: true` (and `custom_services: true` under `api:`) to the configuration, keep the lights as they are, and flash.
-2. Set up the integration as above. Choose **The lights in the bridge's ESPHome YAML**, pick that device as the bridge, and type the mesh key from its YAML. The device doesn't give out the key itself.
+2. Set up the integration as above. Choose **The lights in the bridge's ESPHome YAML** and pick that device as the bridge. It reports its mesh key along with its lights, so there is nothing to type.
 3. Everything the device declares is added: names, IDs, bulb types, group members and `fastcon_scene` effects. Other effects and options such as transitions don't come across. Delete any light or group you don't want from its menu.
 4. Remove the `light:` entries from the ESP32's configuration (and `mesh_key`, if you like) and flash again.
 

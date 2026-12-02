@@ -28,14 +28,14 @@
       },
       "from_bridge": {
         "title": "From the bridge's YAML",
-        "description": "This asks the bridge which lights, groups and `fastcon_scene` effects its ESPHome configuration declares, and adds them all.\n\nThe device must already run with `bridge: true` and still have its `light:` entries. It doesn't give out the mesh key, so copy that from the `mesh_key:` line of its YAML. There is nowhere to paste the YAML itself.\n\nAfterwards, remove the `light:` entries from the YAML and flash again, so each bulb is controlled from one place.",
+        "description": "This asks the bridge for its mesh key and for the lights, groups and `fastcon_scene` effects its ESPHome configuration declares, and adds them all.\n\nThe device must already run with `bridge: true` and still have its `mesh_key:` and `light:` entries. There is nowhere to paste the YAML itself.\n\nAfterwards, remove the `light:` entries from the YAML and flash again, so each bulb is controlled from one place.",
         "data": {
           "bridge": "Radio bridge",
           "mesh_key": "Mesh key"
         },
         "data_description": {
           "bridge": "The ESPHome device that sends the commands and declares the lights.",
-          "mesh_key": "8 hex characters, for example 1a2b3c4d."
+          "mesh_key": "Leave empty. Only needed if the bridge turns out not to report its key."
         }
       },
       "manual": {
@@ -69,6 +69,7 @@
       "invalid_export": "This can't be used: {export_error}. It has to be the brMesh app's QR code text or backup file.",
       "describe_unsupported": "This bridge can't report its lights. Update the fastcon component on it and flash it again.",
       "describe_timeout": "The bridge didn't answer. Check that the ESPHome device is online.",
+      "bridge_without_key": "This bridge didn't report a mesh key. Enter the key from its YAML here, or update the fastcon component on it and flash it again.",
       "bridge_declares_nothing": "This bridge's ESPHome configuration declares no lights or groups."
     },
     "abort": {
