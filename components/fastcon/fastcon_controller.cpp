@@ -24,9 +24,10 @@ namespace esphome
             // Single-light transitions write on every loop. Preserve their queue positions
             // so the first configured light cannot continually jump ahead of the others.
             // Group broadcasts may overlap: replace those at the tail separately, keeping
-            // the surviving groups in chronological order.
+            // the surviving groups in chronological order. The radio bridge's keys sit above
+            // both group ranges and are replaced in place, like single lights.
             const bool group_key = (light_id_ >= GROUP_QUEUE_KEY && light_id_ < SET_GROUP_QUEUE_KEY) ||
-                                   (light_id_ >= GROUP_ON_QUEUE_KEY);
+                                   (light_id_ >= GROUP_ON_QUEUE_KEY && light_id_ < GROUP_ON_QUEUE_KEY + 0x10000);
             if (!group_key)
             {
                 for (auto &cmd : queue_)
@@ -175,8 +176,7 @@ namespace esphome
                 return false;
             }
             ESP_LOGD(TAG, "Raw payload, key %u: %u bytes", (unsigned) key, (unsigned) payload.size());
-            queueCommand(RAW_QUEUE_KEY + key, payload);
-            return true;
+            return queueCommand(RAW_QUEUE_KEY + key, payload);
         }
 
 #ifdef USE_FASTCON_BRIDGE
