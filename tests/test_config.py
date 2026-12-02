@@ -62,6 +62,39 @@ class ConfigTest(unittest.TestCase):
                 config["fastcon"]["mesh_key"] = key
                 self.validate(config, True)
 
+    @staticmethod
+    def bridge_config(lights=False, mesh_key=None, api=None):
+        """BASE as a radio bridge: on the network, with the API unless api is False."""
+        config = copy.deepcopy(BASE)
+        config["wifi"] = {"ssid": "test-network", "password": "test-password"}
+        if api is not False:
+            config["api"] = {"custom_services": True} if api is None else api
+        config["fastcon"] = {"bridge": True}
+        if mesh_key:
+            config["fastcon"]["mesh_key"] = mesh_key
+        if not lights:
+            del config["light"]
+            del config["button"]
+        return config
+
+    def test_bridge_alone_needs_no_mesh_key(self):
+        self.validate(self.bridge_config(), True)
+
+    def test_bridge_with_lights_and_a_mesh_key(self):
+        self.validate(self.bridge_config(lights=True, mesh_key="12345678"), True)
+
+    def test_mesh_key_required_without_bridge(self):
+        config = copy.deepcopy(BASE)
+        del config["fastcon"]["mesh_key"]
+        self.validate(config, False, "mesh_key is required")
+
+    def test_lights_on_a_bridge_need_a_mesh_key(self):
+        self.validate(self.bridge_config(lights=True), False, "needs a mesh_key")
+
+    def test_bridge_needs_api_custom_services(self):
+        self.validate(self.bridge_config(api={}), False, "custom_services: true")
+        self.validate(self.bridge_config(api=False), False, "custom_services: true")
+
 
 if __name__ == "__main__":
     unittest.main()
