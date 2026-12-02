@@ -1047,9 +1047,78 @@ static void test_color_in_flight_is_scoped_to_targets()
             }
 }
 
+static void test_short_group_on_remembers_confirmed_member_brightness()
+{
+    for (bool raw_failure : {false, true})
+    {
+        TestController c;
+        c.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+        TestLight bulb(1), unknown(2), group(0);
+        for (auto *item : {&bulb, &unknown, &group}) item->set_controller(&c);
+        c.register_light(&bulb);
+        c.register_light(&unknown);
+        group.set_group_id(0);
+        light::LightState bs, us, gs;
+        bulb.setup_state(&bs);
+        unknown.setup_state(&us);
+        group.setup_state(&gs);
+        bs.current_values.brightness = 0.25f;
+        bs.current_values.red = 1;
+        bs.current_values.blue = 0;
+        gs.current_values.brightness = 0.75f;
+        gs.current_values.red = 0;
+        gs.current_values.blue = 1;
+        bs.remote_values = bs.current_values;
+        gs.remote_values = gs.current_values;
+        bulb.write_state(&bs);
+        unknown.write_state(&us);
+        unknown.shown_.clear(); // short ON must not invent an unknown color baseline
+        group.write_state(&gs);
+        c.clear_queue();
+        const auto before = bulb.shown_;
+        gs.current_values.state = true;
+        gs.remote_values = gs.current_values;
+        const auto brightness = c.get_light_data(gs.current_values)[0] & 0x7f;
+        group.write_state(&gs);
+        assert(decode_control(c.queue_.front().data)[0] == 0x43 && "group ON is short");
+        assert(bulb.shown_ == before && unknown.shown_.empty());
+        assert(!c.color_in_flight(1) && "a short group ON callback does not represent pending color");
+        assert(bs.current_values.brightness == 0.75f && bs.current_values.red == 1 && bs.current_values.blue == 0);
+        bulb.write_state(&bs); // ESPHome's mirrored write must not send again
+        assert(c.queue_.size() == 1);
+        c.auto_raw_completion = !raw_failure;
+        c.loop();
+        assert(bulb.shown_ == before);
+        esp_ble_gap_cb_param_t raw{}, started{};
+        raw.adv_data_raw_cmpl.status = raw_failure ? 1 : ESP_BT_STATUS_SUCCESS;
+        started.adv_start_cmpl.status = raw_failure ? ESP_BT_STATUS_SUCCESS : 1;
+        if (raw_failure) c.gap_event_handler(ESP_GAP_BLE_ADV_DATA_RAW_SET_COMPLETE_EVT, &raw);
+        c.gap_event_handler(ESP_GAP_BLE_ADV_START_COMPLETE_EVT, &started);
+        assert(bulb.shown_ == before && "rejected short group ON must not change remembered brightness");
+        c.auto_raw_completion = true;
+        assert(drain_controls(c).size() == 1);
+        auto expected = before;
+        expected[0] = brightness;
+        assert(bulb.shown_ == expected && "confirmed short group ON remembers brightness but keeps the member color");
+        assert(unknown.shown_.empty());
+        bs.current_values.state = false;
+        bulb.write_state(&bs);
+        bs.current_values.state = true;
+        bulb.write_state(&bs);
+        assert(decode_control(c.queue_.back().data)[0] == 0x22 && "later member ON needs no redundant full color");
+        c.clear_queue();
+        gs.current_values.state = false;
+        gs.remote_values = gs.current_values;
+        group.write_state(&gs);
+        drain_controls(c);
+        assert(bulb.shown_ == expected && "short group OFF preserves remembered brightness and color");
+    }
+}
+
 int main(int argc, char **argv)
 {
     unsigned ran = 0;
+    if (argc == 1 || std::string(argv[1]) == "test_short_group_on_remembers_confirmed_member_brightness") { test_short_group_on_remembers_confirmed_member_brightness(); ++ran; std::cout << "PASS test_short_group_on_remembers_confirmed_member_brightness\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_color_in_flight_is_scoped_to_targets") { test_color_in_flight_is_scoped_to_targets(); ++ran; std::cout << "PASS test_color_in_flight_is_scoped_to_targets\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_sync_start_failure_missing_raw_completion") { test_sync_start_failure_missing_raw_completion(); ++ran; std::cout << "PASS test_sync_start_failure_missing_raw_completion\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_config_rejections_share_start_budget") { test_config_rejections_share_start_budget(); ++ran; std::cout << "PASS test_config_rejections_share_start_budget\n"; }

@@ -257,6 +257,14 @@ namespace esphome
                         for (auto *member : members_for_send)
                             member->shown_ = shown_bytes(sent);
                     };
+                else if (sent.size() == 1 && (sent[0] & 0x80) != 0)
+                    on_sent = [sent, members_for_send]() {
+                        // A short group ON changes brightness but keeps each bulb's
+                        // own color. Commit only once both GAP completions succeed.
+                        for (auto *member : members_for_send)
+                            if (member->shown_.size() == 6)
+                                member->shown_[0] = sent[0] & 0x7F;
+                    };
                 const bool accepted = this->controller_->send_group(this->group_id_, sent, this->get_member_ids_(), std::move(on_sent));
 
                 const auto &members = this->get_members_();
