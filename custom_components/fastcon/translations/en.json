@@ -3,14 +3,18 @@
     "step": {
       "user": {
         "title": "FastCon mesh",
-        "description": "Bulbs are reached through an ESPHome device that runs the fastcon component with `bridge: true`.",
+        "description": "Bulbs are reached through an ESPHome device that runs the fastcon component with `bridge: true`.\n\nGive the mesh key, or an export from the brMesh app. An export holds the key, and its lights and groups are added too.",
         "data": {
           "bridge": "Radio bridge",
-          "mesh_key": "Mesh key"
+          "mesh_key": "Mesh key",
+          "export_file": "brMesh app export",
+          "export_text": "Or the export as text"
         },
         "data_description": {
           "bridge": "The ESPHome device that sends the commands.",
-          "mesh_key": "8 hex characters, for example 1a2b3c4d. The README explains how to find it."
+          "mesh_key": "8 hex characters, for example 1a2b3c4d. Not needed with an export.",
+          "export_file": "The backup file the app saves with Export.",
+          "export_text": "The contents of that file, or the text of the app's Share QR code."
         }
       },
       "reconfigure": {
@@ -26,7 +30,9 @@
       }
     },
     "error": {
-      "invalid_mesh_key": "The mesh key is 4 bytes, written as 8 hex characters."
+      "invalid_mesh_key": "The mesh key is 4 bytes, written as 8 hex characters.",
+      "mesh_key_or_export": "Give the mesh key, or an export from the brMesh app that holds it.",
+      "invalid_export": "The export can't be used: {export_error}."
     },
     "abort": {
       "already_configured": "This mesh is already set up.",
@@ -40,7 +46,27 @@
         "title": "FastCon mesh",
         "menu_options": {
           "pair": "Pair new bulbs",
-          "import": "Import lights from the bridge"
+          "import": "Import lights from the bridge",
+          "app_export": "Import lights from the brMesh app"
+        }
+      },
+      "app_export": {
+        "title": "Import from the brMesh app",
+        "description": "Give an export from the brMesh app. Its lights and groups that are not in Home Assistant yet are offered next.",
+        "data": {
+          "export_file": "brMesh app export",
+          "export_text": "Or the export as text"
+        },
+        "data_description": {
+          "export_file": "The backup file the app saves with Export.",
+          "export_text": "The contents of that file, or the text of the app's Share QR code."
+        }
+      },
+      "app_export_pick": {
+        "title": "Import from the brMesh app",
+        "description": "These lights and groups are in the export and are not in Home Assistant yet. Each light gets the bulb type the app recorded; change it from the light's menu if it is wrong.{skipped}",
+        "data": {
+          "import": "Add"
         }
       },
       "pair": {
@@ -65,7 +91,13 @@
     "progress": {
       "search": "Looking for bulbs for {seconds} seconds..."
     },
+    "error": {
+      "invalid_export": "The export can't be used: {export_error}.",
+      "no_export": "Upload the export or paste its text.",
+      "export_other_mesh": "This export is for a mesh with a different key, so its bulbs can't be controlled from this one. Add it as its own mesh."
+    },
     "abort": {
+      "nothing_in_export": "The export holds no lights or groups that aren't in Home Assistant already.",
       "listen_unsupported": "{bridge} can't listen for bulbs. Add `esp32_ble_tracker` to its ESPHome configuration (see the README's Radio Bridge section) and flash it again.",
       "search_failed": "The search stopped because {bridge} couldn't be reached. Check that the ESPHome device is online.",
       "no_bulbs_found": "No bulbs in pairing mode were found. Check that they were reset and are on, and that they are near the bridge.",

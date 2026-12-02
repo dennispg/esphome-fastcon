@@ -44,6 +44,19 @@ DEVICE_TYPE_KINDS: dict[int, str] = {
     ),
 }
 
+# The app's other device families (sockets, curtains, panels and remotes, sensors,
+# gateways), from the same list. A brMesh app export can hold these next to the lights.
+NON_LIGHT_DEVICE_TYPES = frozenset(
+    (44181, 45124, 45485, 45495, 44180, 44167, 44164, 44165, 44166, 43474, 45746)
+    + (43525, 44624, 43463, 43462, 44063, 43680, 45399, 45401, 45402, 45733, 45767)
+    + (44606, 44607)
+    + (43499, 44113, 44112, 44243, 44111, 44724, 44726, 44725, 45153, 45610)
+    + (43473, 43472, 43461, 43733, 43734, 43459, 43518, 44199, 45764, 44211, 43981)
+    + (43505, 43516, 43791, 45659, 43808, 44207, 43951, 44571, 45652, 44603, 44895)
+    + (44880, 44274)
+    + (43500, 45106, 10058, 44939, 21028, 45525, 44602, 21025, 43756, 43919)
+)
+
 # The ESPHome integration exposes a device's actions as esphome.<device>_<action>
 ESPHOME_DOMAIN = "esphome"
 SEND_RAW_SUFFIX = "_fastcon_send_raw"

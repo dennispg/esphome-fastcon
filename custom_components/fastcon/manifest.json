@@ -4,6 +4,7 @@
   "after_dependencies": ["esphome"],
   "codeowners": ["@dennispg"],
   "config_flow": true,
+  "dependencies": ["file_upload"],
   "documentation": "https://github.com/dennispg/esphome-fastcon#home-assistant-integration",
   "integration_type": "hub",
   "iot_class": "assumed_state",
