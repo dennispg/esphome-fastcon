@@ -1115,6 +1115,21 @@ static void test_short_group_on_remembers_confirmed_member_brightness()
     }
 }
 
+static void test_bridge_payloads_replace_in_place()
+{
+    TestController c;
+    c.set_max_queue_size(2);
+    assert(c.send_raw(7, {0x01}));
+    assert(c.send_raw(8, {0x02}));
+    // A newer payload under the same key takes the older one's place in the queue
+    assert(c.send_raw(7, {0x03}));
+    assert(c.queue_.size() == 2);
+    assert(c.queue_.front().data == std::vector<uint8_t>{0x03} && "a bridge key must keep its queue position");
+    assert(c.queue_.back().data == std::vector<uint8_t>{0x02});
+    assert(!c.send_raw(9, {0x04}) && "a full queue must be reported to the caller");
+    assert(!c.send_raw(7, {}) && "an empty payload is refused");
+}
+
 int main(int argc, char **argv)
 {
     unsigned ran = 0;
@@ -1122,6 +1137,7 @@ int main(int argc, char **argv)
     if (argc == 1 || std::string(argv[1]) == "test_color_in_flight_is_scoped_to_targets") { test_color_in_flight_is_scoped_to_targets(); ++ran; std::cout << "PASS test_color_in_flight_is_scoped_to_targets\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_sync_start_failure_missing_raw_completion") { test_sync_start_failure_missing_raw_completion(); ++ran; std::cout << "PASS test_sync_start_failure_missing_raw_completion\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_config_rejections_share_start_budget") { test_config_rejections_share_start_budget(); ++ran; std::cout << "PASS test_config_rejections_share_start_budget\n"; }
+    if (argc == 1 || std::string(argv[1]) == "test_bridge_payloads_replace_in_place") { test_bridge_payloads_replace_in_place(); ++ran; std::cout << "PASS test_bridge_payloads_replace_in_place\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_replaced_color_write") { test_replaced_color_write(); ++ran; std::cout << "PASS test_replaced_color_write\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_group_replacement_order") { test_group_replacement_order(); ++ran; std::cout << "PASS test_group_replacement_order\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_numbered_group_replacement_order") { test_numbered_group_replacement_order(); ++ran; std::cout << "PASS test_numbered_group_replacement_order\n"; }

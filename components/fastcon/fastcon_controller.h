@@ -51,7 +51,7 @@ namespace esphome
             // encrypted and whitened by the caller. Nothing here looks at or changes it, so the
             // mesh key and the protocol can live outside the firmware. A newer payload with the
             // same key replaces one still waiting, like commands for one light. Returns false,
-            // with a warning, if the payload doesn't fit in an advertisement.
+            // with a warning, if the payload doesn't fit in an advertisement or the queue is full.
             bool send_raw(uint32_t key, const std::vector<uint8_t> &payload);
 
 #ifdef USE_FASTCON_BRIDGE_RX
@@ -276,7 +276,7 @@ namespace esphome
         public:
             void set_group(light::LightState *group) { group_ = group; }
 
-            void play(const Ts &...x) override
+            void play(const Ts &...) override
             {
                 if (this->group_ == nullptr)
                     this->parent_->assign_all_members();
