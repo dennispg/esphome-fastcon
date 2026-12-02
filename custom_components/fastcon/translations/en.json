@@ -193,6 +193,9 @@
     "unknown_effect": {
       "message": "This group has no effect called {effect}."
     },
+    "bridge_queue_full": {
+      "message": "The radio bridge {bridge} has too many commands waiting and dropped this one. Try again in a moment."
+    },
     "bridge_unavailable": {
       "message": "The radio bridge {bridge} is not available. Check that the ESPHome device is online."
     }

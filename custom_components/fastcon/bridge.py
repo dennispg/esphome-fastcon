@@ -34,6 +34,7 @@ from .const import (
     KIND_WHITE,
     LISTEN_SUFFIX,
     SEND_RAW_SUFFIX,
+    SENT_EVENT,
 )
 from .effects import normalize_effects
 from .protocol import BulbIdentity, CommandEncoder
@@ -48,6 +49,9 @@ _PAIRING_COPIES = 3
 
 
 DESCRIBE_TIMEOUT = 10.0
+# How long to wait for the bridge to say a payload has gone out. A full queue of 100
+# takes about 6 seconds to empty, but a command that waits that long is better shown.
+SENT_TIMEOUT = 3.0
 
 
 @dataclass
@@ -166,6 +170,11 @@ class FastconBridge:
         self.lights: dict[int, Any] = {}
         self._listeners: list[Callable[[], None]] = []
         self._unsubscribe: list[CALLBACK_TYPE] = []
+        # Whether the bridge reports deliveries. Older firmware doesn't, so sends only
+        # wait for a report once one has been seen, and stop waiting if one goes missing.
+        self._reports_sent = False
+        # The sends waiting for a report, by queue key
+        self._pending: dict[int, asyncio.Future[bool]] = {}
 
     @property
     def available(self) -> bool:
@@ -192,6 +201,22 @@ class FastconBridge:
             self._hass.bus.async_listen(event, changed, event_filter=is_bridge_service)
             for event in (EVENT_SERVICE_REGISTERED, EVENT_SERVICE_REMOVED)
         ]
+
+        # The device reports its name with hyphens; its actions use underscores
+        @callback
+        def sent(event: Event) -> None:
+            if str(event.data.get("device", "")).replace("-", "_") != self.name:
+                return
+            self._reports_sent = True
+            try:
+                key = int(event.data["key"])
+            except (KeyError, ValueError):
+                return
+            pending = self._pending.pop(key, None)
+            if pending is not None and not pending.done():
+                pending.set_result(event.data.get("result") != "dropped")
+
+        self._unsubscribe.append(self._hass.bus.async_listen(SENT_EVENT, sent))
 
     @callback
     def async_stop(self) -> None:
@@ -335,6 +360,36 @@ class FastconBridge:
         return parse_described(events)
 
     async def _async_send(self, key: int, payload: bytes) -> None:
+        """Hand a payload to the bridge and, if it reports deliveries, wait for that.
+
+        A newer payload under the same key replaces this one on the bridge, so one
+        report settles every send that is waiting on the key.
+        """
+        pending = None
+        if self._reports_sent:
+            pending = self._pending.get(key)
+            if pending is None:
+                pending = self._pending[key] = self._hass.loop.create_future()
+        await self._async_call_send(key, payload)
+        if pending is None:
+            return
+        try:
+            async with asyncio.timeout(SENT_TIMEOUT):
+                sent = await asyncio.shield(pending)
+        except TimeoutError:
+            # No report: carry on as with firmware that sends none, until one arrives
+            if self._pending.get(key) is pending:
+                del self._pending[key]
+            self._reports_sent = False
+            return
+        if not sent:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="bridge_queue_full",
+                translation_placeholders={"bridge": self.name},
+            )
+
+    async def _async_call_send(self, key: int, payload: bytes) -> None:
         try:
             await self._hass.services.async_call(
                 ESPHOME_DOMAIN,

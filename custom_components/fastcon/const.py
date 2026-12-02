@@ -53,3 +53,5 @@ LISTEN_SUFFIX = "_fastcon_listen"
 ADVERTISEMENT_EVENT = "esphome.fastcon_advertisement"
 # How a device answers fastcon_describe: one event per light, group and effect
 CONFIG_EVENT = "esphome.fastcon_config"
+# Fired for each fastcon_send_raw payload once it has gone out, or was dropped
+SENT_EVENT = "esphome.fastcon_sent"

@@ -201,6 +201,13 @@ namespace esphome
             void on_bridge_describe_(int32_t request);
             // The events still to go out, one per loop so they don't crowd the API connection
             std::deque<std::map<std::string, std::string>> describe_queue_;
+            // Queue an esphome.fastcon_sent event for a fastcon_send_raw payload: sent once it
+            // has gone out, or dropped if the queue had no room for it. Each carries this
+            // device's name and the caller's key. A payload replaced by a newer one with the
+            // same key is not reported; the newer one is.
+            void report_sent_(uint32_t key, bool sent);
+            static constexpr size_t MAX_SENT_REPORTS = 32;
+            std::deque<std::pair<uint32_t, bool>> sent_queue_;
 #endif
 #ifdef USE_FASTCON_BRIDGE_RX
             // The fastcon_listen action Home Assistant calls

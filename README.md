@@ -281,6 +281,14 @@ data:
 
 `repeat_count`, `adv_duration` and the other timing options apply to these payloads too. A payload that is not valid hex or is too long is dropped with a warning in the log. From a lambda, the same call is `id(fastcon_controller).send_raw(key, {0x5a, 0x1c, ...})`.
 
+For each payload the device fires an `esphome.fastcon_sent` event in Home Assistant:
+
+- **device**: the ESPHome device's name
+- **key**: the key the payload was sent with
+- **result**: `sent` once the payload has gone out on the radio (with `repeat_count`, after the first time), or `dropped` if the queue was full
+
+A payload that was replaced by a newer one with the same key gets no event; the newer one does. `sent` means the bridge transmitted it, not that a bulb received it.
+
 ### Listening
 
 Add `esp32_ble_tracker` and the bridge can also report what the bulbs send:
@@ -367,7 +375,7 @@ Between steps 3 and 4 each bulb has two entities in Home Assistant, the old ESPH
 - A group with a number and members gets an **Assign members** button, which writes the group's number into each member bulb. Press it once after adding the group or changing its members.
 - The bulbs' built-in effects, on groups, picked from the light's effect list. They are written like the YAML `fastcon_scene` effects: a name, a mode, a speed and steps.
 - Lights show as unavailable while the bridge's action isn't there, for example before the ESPHome device has first connected.
-- The bulbs never confirm anything, so the state shown is what was last sent.
+- The bulbs never confirm anything, so the state shown is what was last sent. The bridge does report when a command has gone out on the radio, and the state changes then. If its queue was full and it dropped the command, the action fails with an error.
 
 Two things differ from the YAML lights:
 

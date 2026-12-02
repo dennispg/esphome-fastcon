@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include "esphome/core/defines.h"
 #ifdef USE_FASTCON_BRIDGE
@@ -180,7 +181,22 @@ namespace esphome
                 return false;
             }
             ESP_LOGD(TAG, "Raw payload, key %u: %u bytes", (unsigned) key, (unsigned) payload.size());
+#ifdef USE_FASTCON_BRIDGE
+            // Tell Home Assistant when the payload has gone out. With repeat_count the
+            // callback runs for every repeat; only the first is reported.
+            auto reported = std::make_shared<bool>(false);
+            const bool queued = queueCommand(RAW_QUEUE_KEY + key, payload, [this, key, reported]()
+                                             {
+                                                 if (*reported)
+                                                     return;
+                                                 *reported = true;
+                                                 this->report_sent_(key, true); });
+            if (!queued)
+                this->report_sent_(key, false);
+            return queued;
+#else
             return queueCommand(RAW_QUEUE_KEY + key, payload);
+#endif
         }
 
 #ifdef USE_FASTCON_BRIDGE
@@ -221,6 +237,14 @@ namespace esphome
                 payload[i] = static_cast<uint8_t>((high << 4) | low);
             }
             this->send_raw(static_cast<uint32_t>(key), payload);
+        }
+
+        void FastconController::report_sent_(uint32_t key, bool sent)
+        {
+            // Only the newest results matter to the caller
+            if (this->sent_queue_.size() >= MAX_SENT_REPORTS)
+                this->sent_queue_.pop_front();
+            this->sent_queue_.emplace_back(key, sent);
         }
 
         void FastconController::on_bridge_describe_(int32_t request)
@@ -528,6 +552,18 @@ namespace esphome
             {
                 this->fire_homeassistant_event("esphome.fastcon_config", this->describe_queue_.front());
                 this->describe_queue_.pop_front();
+            }
+            // A few per loop, so a burst doesn't crowd the API connection
+            for (uint8_t i = 0; i < 4 && !this->sent_queue_.empty(); i++)
+            {
+                const auto report = this->sent_queue_.front();
+                this->sent_queue_.pop_front();
+                this->fire_homeassistant_event("esphome.fastcon_sent",
+                                               {
+                                                   {"device", std::string(App.get_name().c_str())},
+                                                   {"key", std::to_string(report.first)},
+                                                   {"result", report.second ? "sent" : "dropped"},
+                                               });
             }
 #endif
 
