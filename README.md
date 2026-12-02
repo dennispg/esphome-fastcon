@@ -1,15 +1,56 @@
-# ESPHome Fastcon BLE Light Component
+# FastCon BLE Lights for ESPHome and Home Assistant
 
 [![Compile](https://github.com/dennispg/esphome-fastcon/actions/workflows/compile.yml/badge.svg)](https://github.com/dennispg/esphome-fastcon/actions/workflows/compile.yml)
 
-This is a custom component for ESPHome that allows you to control Broadlink Fastcon BLE lights, also known as brMesh. It should work with any light that can be controlled by brMesh or Broadlink BLE mobile apps.
+Control Broadlink Fastcon BLE lights, also known as brMesh, from Home Assistant through an ESP32. It should work with any light that can be controlled by the brMesh or Broadlink BLE mobile apps.
 
 Be warned - there is also a brLight app, which might look like brMesh, but the protocol is different.
+
+This repository holds two things:
+
+- **An ESPHome component** (`components/fastcon`). The ESP32 sends the lights' Bluetooth commands.
+- **A Home Assistant integration** (`custom_components/fastcon`). Optional and experimental. It moves the lights out of the ESP32's YAML and into Home Assistant's UI.
+
+## Two ways to use it
+
+Both need an ESP32 running the ESPHome component, because that is the radio. They differ in where the lights are defined.
+
+| | Lights in ESPHome YAML | Lights in Home Assistant |
+|---|---|---|
+| What you install | The ESPHome component | The ESPHome component as a [radio bridge](#radio-bridge), and the integration |
+| Adding or changing a light | Edit the YAML and flash the ESP32 | In Home Assistant's UI, no flashing |
+| The mesh key | Found with ADB, written in the YAML | Read from a brMesh app export, or typed in |
+| Bulbs from the brMesh app | Typed in one by one | Imported from the app's export |
+| Pairing new bulbs | In the brMesh app | In the brMesh app, or from Home Assistant (untested) |
+| Works without Home Assistant | Yes | No |
+| Status | Released, in use | Experimental, not yet tested on real bulbs |
+
+Pick one of the two for a given bulb, not both. You can start with YAML lights and [move them over](#moving-over-from-yaml-lights) later.
+
+### Lights in ESPHome YAML
+
+1. Find your [mesh key](#finding-your-mesh-key).
+2. Add the component, the key and a `light:` entry for each bulb to your ESP32's ESPHome configuration, as shown under [Configuration](#configuration), and flash it.
+3. Add the ESPHome device to Home Assistant. The lights come with it.
+
+### Lights in Home Assistant
+
+1. Flash an ESP32 as a [radio bridge](#radio-bridge): the component with `bridge: true`, and no lights or mesh key. Add the ESPHome device to Home Assistant.
+2. Install the integration with [HACS](https://hacs.xyz/) and restart Home Assistant:
+
+   [![Open your Home Assistant instance and open this repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=dennispg&repository=esphome-fastcon&category=integration)
+
+3. Add it, and give it your brMesh app export or your mesh key:
+
+   [![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=fastcon)
+
+The details are under [Home Assistant Integration](#home-assistant-integration).
 
 ## Requirements
 
 - ESP32 board (`arduino` or `esp-idf` framework)
 - ESPHome 2026.3.0 or newer (CI compiles against the latest stable and beta releases every week)
+- For the integration: Home Assistant 2026.2 or newer
 
 ## Supported Features
 
@@ -23,6 +64,8 @@ Be warned - there is also a brLight app, which might look like brMesh, but the p
 - The bulbs' built-in effects (flash and fade sequences) on group lights
 
 ## Configuration
+
+This section and the next, [Group Control](#group-control), are about lights declared in the ESP32's YAML. For lights in Home Assistant, the ESP32 only needs the short [radio bridge](#radio-bridge) configuration.
 
 Add the following to your ESPHome configuration:
 
@@ -349,13 +392,76 @@ Use it or the YAML lights above for a given bulb, not both.
 
 ### Setting it up
 
-1. Flash an ESP32 with `bridge: true` (see [Radio Bridge](#radio-bridge)) and add the device to Home Assistant.
-2. Install the integration. With [HACS](https://hacs.xyz/): add this repository as a custom repository of type *Integration*, install "FastCon BLE Lights", and restart Home Assistant. Without HACS: copy `custom_components/fastcon` into the `custom_components` folder of your Home Assistant configuration and restart.
-3. Go to **Settings > Devices & services > Add integration** and pick **FastCon**. Choose the bridge and enter your [mesh key](#finding-your-mesh-key).
-4. On the FastCon entry, use **Add light** for each bulb: a name, its light ID (1-255) and which LEDs it has.
-5. Optionally, use **Add group** for each group: a name, the group ID, its member lights and its effects.
+1. Flash an ESP32 with `bridge: true` (see [Radio Bridge](#radio-bridge)) and add the device to Home Assistant. A complete configuration for a bridge:
 
-It needs Home Assistant 2026.2 or newer. Lights and groups can be changed later from their menu on the FastCon entry.
+   ```yaml
+   esp32:
+     board: esp32dev
+
+   wifi:
+     ssid: !secret wifi_ssid
+     password: !secret wifi_password
+
+   api:
+     custom_services: true
+
+   esp32_ble_server:
+
+   # Only needed to pair new bulbs from Home Assistant
+   esp32_ble_tracker:
+     scan_parameters:
+       continuous: false
+       active: false
+
+   external_components:
+     - source: github://dennispg/esphome-fastcon@main
+
+   fastcon:
+     bridge: true
+   ```
+
+2. Install the integration. With [HACS](https://hacs.xyz/), this button opens the repository there. Choose **Download**, then restart Home Assistant.
+
+   [![Open your Home Assistant instance and open this repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=dennispg&repository=esphome-fastcon&category=integration)
+
+   If the button doesn't work for you: in HACS, add `https://github.com/dennispg/esphome-fastcon` as a custom repository of type *Integration* and install "FastCon BLE Lights". Without HACS: copy `custom_components/fastcon` into the `custom_components` folder of your Home Assistant configuration and restart.
+
+3. Add the integration with this button, or go to **Settings > Devices & services > Add integration** and pick **FastCon**.
+
+   [![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=fastcon)
+
+4. Choose the bridge, then give one of these:
+   - **A brMesh app export.** The mesh key is read from it, and its lights and groups are added with their names, IDs and bulb types. See [Importing from the brMesh app](#importing-from-the-brmesh-app).
+   - **Your [mesh key](#finding-your-mesh-key).** Then, on the FastCon entry, use **Add light** for each bulb (a name, its light ID from 1 to 255, and which LEDs it has) and optionally **Add group** for each group (a name, the group ID, its member lights and its effects).
+
+Lights and groups can be changed later from their menu on the FastCon entry.
+
+### Importing from the brMesh app
+
+**Untested with a real export.** The reading follows [ha-esp-ble-bridge](https://github.com/Zoft123/ha-esp-ble-bridge), which imports real exports, and is tested against files built the same way. If yours isn't read correctly, please report it.
+
+In the brMesh app, pair your bulbs as usual, then use the app's export. It saves a file named `BRMESH_BACKUP…`. Get that file to the device you use Home Assistant on, and upload it in the setup form. Pasting the file's contents works too, as does the text of the app's Share QR code.
+
+What comes across:
+
+| In the export | In Home Assistant |
+|---|---|
+| The mesh key | The mesh's key |
+| Each bulb's name, light ID and type | A light with that name, ID and bulb type |
+| Each group's name and number, and which group each bulb is in | A group with those bulbs as members |
+
+What doesn't:
+
+- Effects. The app's scenes are not read, so add [effects](#built-in-effects) to a group by hand.
+- Devices that are not lights (sockets, curtains, panels, sensors, gateways), and bulbs with a light ID above 255. They are listed as left out.
+- The app's second mesh, for lamps with a radar sensor. It has its own key.
+- A bulb of a type the integration doesn't know is added as a color bulb with warm and cold white. Change it from the light's menu if that is wrong.
+
+The groups need no **Assign members** press, since the app already wrote each group's number into its bulbs.
+
+To add bulbs you paired in the app later, export again and choose **Configure > Import lights from the brMesh app** on the FastCon entry. It offers the lights and groups that aren't in Home Assistant yet. An export with a different mesh key is refused there; add it as its own mesh.
+
+The export is encrypted with a key that is the same in every copy of the app, so anyone who has the file has your mesh key. Treat it like the key.
 
 ### Moving over from YAML lights
 
@@ -398,7 +504,7 @@ Things to know:
 - Bulbs that are in a mesh answer too, with that mesh's key. They are left alone, whether they are yours or a neighbor's. To move such a bulb here, reset it first.
 - Any reset FastCon bulb within range is taken, including a neighbor's. Pair when only your own have been reset.
 - If bulbs aren't found, let the bridge listen more of the time while pairing, with `interval: 50ms` and `window: 25ms` under the tracker's `scan_parameters` (the values ha-esp-ble-bridge uses).
-- The brMesh app doesn't know about bulbs paired here. To use both, pair in the app and add the light by hand, or [import](#moving-over-from-yaml-lights) it.
+- The brMesh app doesn't know about bulbs paired here. To use both, pair in the app and [import its export](#importing-from-the-brmesh-app), or add the light by hand.
 - A bulb listed as "no answer" was given its ID and key but wasn't heard afterwards. It may still have been paired: add it and try it.
 
 ### Developing
@@ -412,6 +518,8 @@ uv run --no-project --python 3.13 --with pytest-homeassistant-custom-component p
 ## Finding Your Mesh Key
 
 The mesh key is crucial for controlling your Fastcon BLE lights. To find your light's mesh key, you first need to setup your devices using an Android device. The app generates a unique mesh key that will be used with all lights that are set up in the app.
+
+With the Home Assistant integration you don't need to find it yourself: the integration reads it from the [app's export](#importing-from-the-brmesh-app). For lights in ESPHome YAML, use ADB as follows.
 
 Once the lights are setup, you can use ADB to connect to your phone and you may use the following command to extract the mesh key.
 
@@ -458,7 +566,7 @@ The foundational protocol reverse engineering work was done by [Mooody](https://
 
 The group control, set-group and built-in effect frame formats were decoded by [leon101noel](https://github.com/leon101noel), and the group format was independently confirmed by [oriolfda](https://github.com/oriolfda/esphome-fastcon).
 
-The pairing exchange the Home Assistant integration uses (scan, identity, assign and heartbeat) was worked out from the brMesh app by [Zoft123](https://github.com/Zoft123/ha-esp-ble-bridge) in ha-esp-ble-bridge, a project that grew out of this component. The integration builds its pairing packets the same way, and its table of bulb types by device type comes from there too. [AdysTech](https://github.com/AdysTech/br-mesh-controller)'s byte-level captures document the same exchange. [clsferguson](https://github.com/clsferguson) brought both to this project in #26, with a first implementation. Two captured packets published in [tofuweasel](https://github.com/tofuweasel/esphome-fastcon)'s fork confirmed the identity and heartbeat layouts, and serve as the integration's test vectors.
+The pairing exchange the Home Assistant integration uses (scan, identity, assign and heartbeat) was worked out from the brMesh app by [Zoft123](https://github.com/Zoft123/ha-esp-ble-bridge) in ha-esp-ble-bridge, a project that grew out of this component. The integration builds its pairing packets the same way, and its table of bulb types by device type comes from there too. So does its reading of the brMesh app's export: the file formats and the app's encryption key. [AdysTech](https://github.com/AdysTech/br-mesh-controller)'s byte-level captures document the same exchange. [clsferguson](https://github.com/clsferguson) brought both to this project in #26, with a first implementation. Two captured packets published in [tofuweasel](https://github.com/tofuweasel/esphome-fastcon)'s fork confirmed the identity and heartbeat layouts, and serve as the integration's test vectors.
 
 ### Contributors
 
@@ -472,7 +580,7 @@ Thank you to everyone who kept this project going with pull requests, forks and 
 - [hoogiesngrinderz](https://github.com/hoogiesngrinderz/esphome-fastcon-repeat): sending commands more than once for bulbs that miss them
 - [zentik-fr](https://github.com/zentik-fr/esphome-brmesh): research into effects and the white mode payload
 - [clsferguson](https://github.com/clsferguson): the auto-discovery proposal that led to the radio bridge and the Home Assistant integration, and the research it gathered on pairing (#26)
-- [Zoft123](https://github.com/Zoft123/ha-esp-ble-bridge): ha-esp-ble-bridge, whose working pairing the integration's pairing follows
+- [Zoft123](https://github.com/Zoft123/ha-esp-ble-bridge): ha-esp-ble-bridge, whose working pairing and app export import the integration's follow
 - [tofuweasel](https://github.com/tofuweasel/esphome-fastcon), building on [scross01](https://github.com/scross01/esphome-fastcon) and [brett-todd](https://github.com/brett-todd/esphome-fastcon): a fork that kept builds working for many users, plus native pairing work
 
 ### Implementation References
