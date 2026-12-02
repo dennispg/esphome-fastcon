@@ -1646,7 +1646,7 @@ static void test_discovery_entities_restore_clear_repair()
     // The slow polling fallback derives the restored state.
     mac_sensor.refresh();
     key_sensor.refresh();
-    assert(mac_sensor.state == "1: 11:22:33:44:55:66 (claimed)\n2: 77:88:99:aa:bb:cc (claimed)");
+    assert(mac_sensor.state == "1: 66:55:44:33:22:11 (claimed)\n2: cc:bb:aa:99:88:77 (claimed)");
     assert(key_sensor.state == "31323334");
 
     // The press clears the record and pushes the new state without any polling.
@@ -1687,13 +1687,13 @@ static void test_discovery_entities_restore_clear_repair()
     round(controller, tracker, factory);
     assert(controller.discovery_.count == 1 && controller.discovery_.bulbs[0].light_id == 1 &&
            !controller.discovery_.bulbs[0].claimed);
-    assert(mac_sensor.state == "1: 00:00:00:00:00:01 (pending)");
+    assert(mac_sensor.state == "1: 70:e7:f2:72:70:e8 (pending)");
     round(controller, tracker, heartbeat(controller.mesh_key_, 1));
     // One claimed bulb with max_lights_ = 2 keeps the factory phase open until the
     // window expires; the claim itself is what re-pairing requires.
     assert(controller.discovery_.bulbs[0].claimed && controller.discovery_.key_known == 1 &&
            slot.get_light_id() == 1);
-    assert(mac_sensor.state == "1: 00:00:00:00:00:01 (claimed)");
+    assert(mac_sensor.state == "1: 70:e7:f2:72:70:e8 (claimed)");
     char expected_key[9];
     snprintf(expected_key, sizeof(expected_key), "%02x%02x%02x%02x", controller.mesh_key_[0],
              controller.mesh_key_[1], controller.mesh_key_[2], controller.mesh_key_[3]);
@@ -1759,7 +1759,7 @@ static void test_clear_pairing_keeps_runtime_override_key()
     assert(controller.discovery_.count == 1 && controller.discovery_.bulbs[0].claimed &&
            slot.get_light_id() == 1);
     assert(controller.discovery_.key == configured && controller.mesh_key_ == configured);
-    assert(mac_sensor.state == "1: 00:00:00:00:00:01 (claimed)");
+    assert(mac_sensor.state == "1: identity unknown (claimed)");
     assert(key_sensor.state == "31323334");
 }
 
@@ -2690,6 +2690,10 @@ int main(int argc, char **argv)
     receive(shared_seed, factory, shared_mac);
     receive(shared_seed, shared_second, shared_mac);
     const auto shared_saved = shared_seed.discovery_;
+    FastconMacSensor shared_sensor;
+    shared_sensor.set_controller(&shared_seed);
+    shared_sensor.refresh();
+    assert(shared_sensor.state == "1: 70:e7:f2:72:70:e8 (pending)\n2: 70:e7:f2:72:70:e9 (pending)");
     assert(shared_saved.count == 2 && shared_saved.bulbs[0].light_id == 1 &&
            shared_saved.bulbs[1].light_id == 2);
     TestController shared_repair;
@@ -2742,6 +2746,25 @@ int main(int argc, char **argv)
     shared_repair.loop();
     assert(shared_repair.discovery_stopped_);
     assert(pref.load(&saved) && saved.count == 2 && !saved.bulbs[0].claimed && !saved.bulbs[1].claimed);
+
+    // A differently addressed confirmation changes status, not the saved DID;
+    // both identities and statuses survive the next controller restart.
+    global_preferences->make_preference<DiscoveryRecord>(1, true).save(&shared_saved);
+    TestController shared_confirmed;
+    esp32_ble_tracker::ESP32BLETracker confirmed_tracker;
+    prepare(shared_confirmed, confirmed_tracker, 2, 120);
+    shared_confirmed.discovery_io_ = TestController::DiscoveryIO::SCAN;
+    receive(shared_confirmed, heartbeat(shared_saved.key, 1), 0x998877665544ULL);
+    assert(shared_confirmed.discovery_.bulbs[0].claimed && shared_confirmed.discovery_.bulbs[0].mac == 0x998877665544ULL);
+    shared_sensor.set_controller(&shared_confirmed);
+    shared_sensor.refresh();
+    assert(shared_sensor.state == "1: 70:e7:f2:72:70:e8 (claimed)\n2: 70:e7:f2:72:70:e9 (pending)");
+    TestController restored_shared;
+    esp32_ble_tracker::ESP32BLETracker restored_shared_tracker;
+    prepare(restored_shared, restored_shared_tracker, 2, 120);
+    shared_sensor.set_controller(&restored_shared);
+    shared_sensor.refresh();
+    assert(shared_sensor.state == "1: 70:e7:f2:72:70:e8 (claimed)\n2: 70:e7:f2:72:70:e9 (pending)");
 
     // Duplicate factory identities cannot extend the timeout; pending key and
     // identity remain persisted and radio rounds stop at expiry.
