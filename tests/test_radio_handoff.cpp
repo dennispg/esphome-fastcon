@@ -256,6 +256,82 @@ static void test_config_immediate_failure_retry()
     test_now += 1000;
     const auto frames = drain_controls(controller);
     assert(frames.size() == 1 && sent == 1);
+
+    // A permanently rejected payload must not hold later lights behind it forever,
+    // including when a provisional round-robin repeat was queued.
+    for (int repeat : {1, 3})
+    {
+        TestController capped;
+        capped.set_repeat_count(repeat);
+        int rejected_sent = 0, later_sent = 0;
+        capped.queueCommand(1, capped.single_control(1, {0xff}), [&] { ++rejected_sent; });
+        capped.queueCommand(2, capped.single_control(2, {0xff}), [&] { ++later_sent; });
+        test_advertise_result = 1;
+        const auto before = test_advertisements.size();
+        for (int attempt = 0; attempt < 3; ++attempt)
+        {
+            capped.loop();
+            test_now += 250;
+        }
+        assert(test_advertisements.size() == before + 3);
+        assert(capped.queue_.size() == 1 && capped.queue_.front().light_id == 2 &&
+               "raw-config rejections must exhaust the shared cap and release the next light");
+        assert(rejected_sent == 0);
+        test_advertise_result = ESP_OK;
+        assert(drain_controls(capped).size() == static_cast<size_t>(repeat));
+        assert(later_sent == repeat && rejected_sent == 0);
+    }
+}
+
+static void test_config_rejections_share_start_budget()
+{
+    for (bool mixed : {false, true})
+    {
+        for (bool start_first : {false, true})
+        {
+            TestController c;
+            c.auto_raw_completion = false;
+            c.set_repeat_count(2);
+            int sent = 0;
+            c.queueCommand(1, c.single_control(1, {0xff}), [&] { ++sent; });
+            c.queueCommand(2, c.single_control(2, {0xff}));
+            esp_ble_gap_cb_param_t raw{}, started{};
+            raw.adv_data_raw_cmpl.status = 1;
+            const auto before = test_advertisements.size();
+            for (int attempt = 0; attempt < 3; ++attempt)
+            {
+                // Mix synchronous raw-config, asynchronous raw+start, and synchronous
+                // start rejections: each failed advertisement consumes exactly one try.
+                test_advertise_result = mixed && attempt == 0 ? 1 : ESP_OK;
+                test_start_advertise_result = mixed && attempt == 2 ? 1 : ESP_OK;
+                c.loop();
+                if (test_advertise_result == ESP_OK)
+                {
+                    started.adv_start_cmpl.status = mixed ? 1 : ESP_BT_STATUS_SUCCESS;
+                    if (start_first && test_start_advertise_result == ESP_OK)
+                        c.gap_event_handler(ESP_GAP_BLE_ADV_START_COMPLETE_EVT, &started);
+                    raw.adv_data_raw_cmpl.status = mixed && attempt == 2 ? ESP_BT_STATUS_SUCCESS : 1;
+                    c.gap_event_handler(ESP_GAP_BLE_ADV_DATA_RAW_SET_COMPLETE_EVT, &raw);
+                    if (!start_first && test_start_advertise_result == ESP_OK)
+                        c.gap_event_handler(ESP_GAP_BLE_ADV_START_COMPLETE_EVT, &started);
+                }
+                if (attempt < 2)
+                    assert(c.queue_.front().light_id == 1 && "one failed attempt consumes only one rejection");
+                test_now += 50;
+                c.loop(); // stop successful starts even if the payload was rejected
+                test_now += 200;
+                if (c.adv_state_ == TestController::AdvertiseState::GAP)
+                    c.loop(); // finish the gap, without starting another attempt
+            }
+            test_advertise_result = ESP_OK;
+            test_start_advertise_result = ESP_OK;
+            assert(test_advertisements.size() == before + 3);
+            assert(c.queue_.size() == 1 && c.queue_.front().light_id == 2 && sent == 0 &&
+                   "raw and start failures must consume the same bounded attempt budget");
+            c.auto_raw_completion = true;
+            assert(drain_controls(c).size() == 2);
+        }
+    }
 }
 
 static void test_config_async_failure_no_sent()
@@ -872,6 +948,7 @@ static void test_lost_completion_does_not_wedge_queue()
 int main(int argc, char **argv)
 {
     unsigned ran = 0;
+    if (argc == 1 || std::string(argv[1]) == "test_config_rejections_share_start_budget") { test_config_rejections_share_start_budget(); ++ran; std::cout << "PASS test_config_rejections_share_start_budget\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_replaced_color_write") { test_replaced_color_write(); ++ran; std::cout << "PASS test_replaced_color_write\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_group_replacement_order") { test_group_replacement_order(); ++ran; std::cout << "PASS test_group_replacement_order\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_numbered_group_replacement_order") { test_numbered_group_replacement_order(); ++ran; std::cout << "PASS test_numbered_group_replacement_order\n"; }

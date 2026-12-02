@@ -103,6 +103,8 @@ namespace esphome
                 return;
             if (!this->active_raw_ok_ || !this->active_start_ok_)
             {
+                // Charge once per failed advertisement, even if both completions fail.
+                ++this->active_command_.start_rejections;
                 std::lock_guard<std::mutex> lock(queue_mutex_);
                 if (!this->active_command_superseded_)
                     this->retain_failed_command_(this->active_command_);
@@ -180,7 +182,6 @@ namespace esphome
                     this->active_start_ok_ = param->adv_start_cmpl.status == ESP_BT_STATUS_SUCCESS;
                     if (!this->active_start_ok_)
                     {
-                        ++this->active_command_.start_rejections;
                         this->config_retry_pending_ = true;
                         this->config_retry_at_ = millis();
                     }
@@ -205,8 +206,6 @@ namespace esphome
                     if (this->active_command_pending_)
                     {
                         ESP_LOGW(TAG, "Advertising stopped without full completion; assuming the command did not take");
-                        if (!this->active_raw_ok_ || !this->active_start_ok_)
-                            ++this->active_command_.start_rejections;
                         this->active_raw_done_ = true;
                         this->active_start_done_ = true;
                         this->finish_active_command_();
@@ -314,6 +313,7 @@ namespace esphome
                     ESP_LOGW(TAG, "Error setting raw advertisement data (err=%d): %s", err, esp_err_to_name(err));
                     this->active_command_pending_ = false;
                     this->active_on_sent_ = {};
+                    ++cmd.start_rejections;
                     this->retain_failed_command_(cmd);
                     this->config_retry_pending_ = true;
                     this->config_retry_at_ = now;
@@ -325,7 +325,6 @@ namespace esphome
                 err = esp_ble_gap_start_advertising(&adv_params);
                 if (err != ESP_OK)
                 {
-                    this->active_command_.start_rejections++;
                     this->config_retry_pending_ = true;
                     this->config_retry_at_ = now;
                     this->active_start_done_ = true;
