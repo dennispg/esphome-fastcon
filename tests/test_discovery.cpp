@@ -563,6 +563,95 @@ static void test_config_immediate_failure_retry()
     test_now += 1000;
     const auto frames = drain_controls(controller);
     assert(frames.size() == 1 && sent == 1);
+
+    // A permanently rejected payload must exhaust the same three-attempt budget
+    // as rejected starts, including provisional repeats, without starving light 2.
+    for (int repeat : {1, 3})
+    {
+        TestController capped;
+        capped.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+        capped.set_repeat_count(repeat);
+        int dropped_sent = 0;
+        capped.queueCommand(1, capped.single_control(1, {0xff}), [&] { ++dropped_sent; });
+        capped.queueCommand(2, capped.single_control(2, {0xff}));
+        test_advertise_result = 1;
+        for (int attempt = 0; attempt < 3; ++attempt)
+        {
+            capped.loop();
+            test_now += 250;
+        }
+        assert(capped.queue_.size() == 1 && capped.queue_.front().light_id == 2 &&
+               "raw-config rejections must drop the failed command and its repeats at the cap");
+        test_advertise_result = ESP_OK;
+        const auto later = drain_controls(capped);
+        assert(later.size() == static_cast<size_t>(repeat) && later.front()[1] == 2 && dropped_sent == 0);
+    }
+}
+
+static void test_config_async_rejection_cap()
+{
+    for (bool start_first : {false, true})
+    {
+        TestController controller;
+        controller.auto_raw_completion = false;
+        controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+        controller.set_repeat_count(3);
+        int sent = 0;
+        controller.queueCommand(1, controller.single_control(1, {0xff}), [&] { ++sent; });
+        controller.queueCommand(2, controller.single_control(2, {0xff}));
+        // Mix synchronous raw, synchronous start, and asynchronous raw failures.
+        test_advertise_result = 1;
+        controller.loop();
+        test_advertise_result = ESP_OK;
+        test_now += 250;
+        test_start_advertise_result = 1;
+        controller.loop();
+        esp_ble_gap_cb_param_t complete{};
+        controller.gap_event_handler(ESP_GAP_BLE_ADV_DATA_RAW_SET_COMPLETE_EVT, &complete);
+        test_start_advertise_result = ESP_OK;
+        test_now += 250;
+        controller.loop();
+        esp_ble_gap_cb_param_t raw{};
+        raw.adv_data_raw_cmpl.status = 1;
+        if (start_first)
+            controller.gap_event_handler(ESP_GAP_BLE_ADV_START_COMPLETE_EVT, &complete);
+        controller.gap_event_handler(ESP_GAP_BLE_ADV_DATA_RAW_SET_COMPLETE_EVT, &raw);
+        if (!start_first)
+            controller.gap_event_handler(ESP_GAP_BLE_ADV_START_COMPLETE_EVT, &complete);
+        assert(controller.queue_.size() == 1 && controller.queue_.front().light_id == 2 && sent == 0 &&
+               "raw failures and start failures must share one rejection cap");
+        controller.auto_raw_completion = true;
+        const auto frames = drain_controls(controller);
+        assert(frames.size() == 3 && frames.front()[1] == 2 && sent == 0);
+    }
+}
+
+static void test_config_and_start_rejection_share_attempt()
+{
+    TestController controller;
+    controller.auto_raw_completion = false;
+    controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    controller.queueCommand(1, controller.single_control(1, {0xff}));
+    controller.queueCommand(2, controller.single_control(2, {0xff}));
+    test_start_advertise_result = 1;
+    controller.loop();
+    esp_ble_gap_cb_param_t raw{};
+    raw.adv_data_raw_cmpl.status = 1;
+    controller.gap_event_handler(ESP_GAP_BLE_ADV_DATA_RAW_SET_COMPLETE_EVT, &raw);
+    assert(controller.queue_.front().start_rejections == 1 &&
+           "two failed operations in one advertisement consume one attempt, not two");
+    test_start_advertise_result = ESP_OK;
+    test_advertise_result = 1;
+    test_now += 250;
+    controller.loop();
+    assert(controller.queue_.front().light_id == 1 && controller.queue_.front().start_rejections == 2);
+    test_now += 250;
+    controller.loop();
+    assert(controller.queue_.size() == 1 && controller.queue_.front().light_id == 2);
+    test_advertise_result = ESP_OK;
+    controller.auto_raw_completion = true;
+    const auto frames = drain_controls(controller);
+    assert(frames.size() == 1 && frames.front()[1] == 2);
 }
 
 static void test_config_async_failure_no_sent()
@@ -704,11 +793,8 @@ static void test_start_mixed_failures_accumulate()
     esp_ble_gap_cb_param_t failed{};
     failed.adv_start_cmpl.status = 1;
     controller.gap_event_handler(ESP_GAP_BLE_ADV_START_COMPLETE_EVT, &failed);
-    assert(controller.queue_.size() == 1 && sent == 0);
-    test_start_advertise_result = 1;
-    controller.loop();
-    test_start_advertise_result = ESP_OK;
-    assert(controller.queue_.empty() && sent == 0 && "async start failure must preserve synchronous rejection count");
+    assert(controller.queue_.empty() && sent == 0 &&
+           "raw and all start failures must consume the same three-attempt budget");
 }
 
 static void test_start_failure_retry()
@@ -1923,6 +2009,8 @@ int main(int argc, char **argv)
         else if (which == "start-single") test_start_single_rejection_paced_recovery();
         else if (which == "config-immediate") test_config_immediate_failure_retry();
         else if (which == "config-async") test_config_async_failure_no_sent();
+        else if (which == "config-cap") test_config_async_rejection_cap();
+        else if (which == "config-start-shared") test_config_and_start_rejection_share_attempt();
         else if (which == "sequence-phase2") test_sequence_reboot_phase2();
         else if (which == "sequence-save-failure") test_sequence_save_failure_phase2();
         else if (which == "done-failure") test_done_telemetry_failure_keeps_heartbeats();
@@ -1954,6 +2042,8 @@ int main(int argc, char **argv)
     test_radio_off_preserves_dim_for_plain_on();
     test_config_immediate_failure_retry();
     test_config_async_failure_no_sent();
+    test_config_async_rejection_cap();
+    test_config_and_start_rejection_share_attempt();
     test_done_telemetry_failure_keeps_heartbeats();
     test_multiple_ids_in_one_scan();
     test_on_air_state();

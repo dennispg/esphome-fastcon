@@ -14,7 +14,7 @@ fi
 "$BUILD/protocol"
 printf 'Protocol tests passed\n'
 "$CXX" "${FLAGS[@]}" -DUSE_FASTCON_DISCOVERY -DUSE_BINARY_SENSOR tests/test_discovery.cpp components/fastcon/*.cpp -o "$BUILD/discovery"
-"$BUILD/discovery"
+"$BUILD/discovery" "$@"
 "$CXX" "${FLAGS[@]}" -DUSE_ESP32_BLE_TRACKER tests/test_explicit_tracker.cpp components/fastcon/*.cpp -o "$BUILD/explicit-tracker"
 "$BUILD/explicit-tracker"
 "$CXX" "${FLAGS[@]}" -DUSE_ESP32_BLE_TRACKER -DUSE_FASTCON_DISCOVERY tests/test_explicit_tracker.cpp components/fastcon/*.cpp -o "$BUILD/mixed-tracker"

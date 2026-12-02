@@ -1,0 +1,21 @@
+# Radio handoff regression evidence
+
+Base: `6bf9ac13` (auto-discovery feature branch). Tests use native ESPHome/BLE
+adapters and simulated time; they are not hardware latency measurements.
+The native runner now forwards a test selector to the discovery test executable.
+
+## Raw-config rejection budget (#49)
+
+- `bash tests/run_native_tests.sh config-immediate`: RED on the assertion that
+  three raw-config rejections remove the failed command and provisional repeats;
+  GREEN after counting immediate errors against `MAX_START_REJECTIONS`.
+- `bash tests/run_native_tests.sh config-cap`: RED on the shared rejection-cap
+  assertion; GREEN after counting asynchronous raw failures as well. Exercises
+  both completion orders and mixed raw/start errors, no false sent callback,
+  and the later light actually transmitting.
+- `FASTCON_SANITIZE=0 bash tests/run_native_tests.sh config-start-shared`: RED
+  on double-counting a synchronous start error plus failed raw completion in one
+  advertisement; GREEN after centralizing failure accounting. Every failed
+  advertisement consumes one attempt at finalization,
+  including asynchronous starts; immediate raw API errors are counted directly.
+- Full native suite: GREEN after the change.

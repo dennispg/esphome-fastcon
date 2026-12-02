@@ -129,6 +129,8 @@ namespace esphome
                 return;
             if (!this->active_raw_ok_ || !this->active_start_ok_)
             {
+                // Charge once per failed advertisement, even if both completions fail.
+                ++this->active_command_.start_rejections;
                 std::lock_guard<std::mutex> lock(queue_mutex_);
                 if (!this->active_command_superseded_)
                     this->retain_failed_command_(this->active_command_);
@@ -235,7 +237,7 @@ namespace esphome
                     ESP_LOGW(TAG, "Bluetooth controller rejected the advertising data (status %d)",
                              (int) param->adv_data_raw_cmpl.status);
                 }
-                if (this->active_command_pending_)
+                if (this->active_command_pending_ && !this->active_raw_done_)
                 {
                     this->active_raw_done_ = true;
                     this->active_raw_ok_ = param->adv_data_raw_cmpl.status == ESP_BT_STATUS_SUCCESS;
@@ -441,6 +443,7 @@ namespace esphome
                     ESP_LOGW(TAG, "Error setting raw advertisement data (err=%d): %s", err, esp_err_to_name(err));
                     this->active_command_pending_ = false;
                     this->active_on_sent_ = {};
+                    cmd.start_rejections++;
                     this->retain_failed_command_(cmd);
                     this->config_retry_pending_ = true;
                     this->config_retry_at_ = now;
@@ -456,7 +459,6 @@ namespace esphome
                     if (this->tracker_ != nullptr && !this->ready())
                         this->discovery_failed_ = true;
 #endif
-                    this->active_command_.start_rejections++;
                     this->config_retry_pending_ = true;
                     this->config_retry_at_ = now;
                     this->active_start_done_ = true;
