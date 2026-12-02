@@ -1001,9 +1001,56 @@ static void test_sync_start_failure_missing_raw_completion()
     test_now = saved_now;
 }
 
+static void test_color_in_flight_is_scoped_to_targets()
+{
+    // Own writes, member singles, overlapping numbered groups and All can change
+    // this target's baseline; unrelated singles/groups must not add color bytes.
+    for (bool group_target : {false, true})
+        for (bool active : {false, true})
+            for (int pending = 0; pending < 5; ++pending)
+            {
+                TestController c;
+                c.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+                TestLight bulb(1), group(0);
+                bulb.set_controller(&c);
+                group.set_controller(&c);
+                group.set_group_id(1);
+                light::LightState bs, gs;
+                bs.output = &bulb;
+                bulb.setup_state(&bs);
+                group.setup_state(&gs);
+                group.add_member(&bs);
+                bulb.write_state(&bs);
+                group.write_state(&gs);
+                c.clear_queue();
+                const std::vector<uint8_t> full{0xff, 0, 0xff, 0, 0, 0};
+                if (pending < 2)
+                    c.queueCommand(pending + 1, c.single_control(pending + 1, full), [] {});
+                else if (pending == 2)
+                    c.send_group(2, full, {1}, [] {});
+                else if (pending == 3)
+                    c.send_group(3, full, {2}, [] {});
+                else
+                    c.send_group(0, full, {}, [] {}); // All covers even undeclared members
+                if (active)
+                    c.loop(); // no start confirmation yet
+                auto &state = group_target ? gs : bs;
+                auto &target = group_target ? group : bulb;
+                state.current_values.state = true;
+                state.remote_values = state.current_values;
+                target.write_state(&state);
+                const auto frame = decode_control(c.queue_.back().data);
+                const bool overlaps = pending == 0 || pending == 2 || pending == 4;
+                const uint8_t expected = group_target ? (overlaps ? 0x93 : 0x43) : (overlaps ? 0x72 : 0x22);
+                assert(frame[0] == expected &&
+                       "only full-color commands affecting this bulb or its groups may force a full ON");
+            }
+}
+
 int main(int argc, char **argv)
 {
     unsigned ran = 0;
+    if (argc == 1 || std::string(argv[1]) == "test_color_in_flight_is_scoped_to_targets") { test_color_in_flight_is_scoped_to_targets(); ++ran; std::cout << "PASS test_color_in_flight_is_scoped_to_targets\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_sync_start_failure_missing_raw_completion") { test_sync_start_failure_missing_raw_completion(); ++ran; std::cout << "PASS test_sync_start_failure_missing_raw_completion\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_config_rejections_share_start_budget") { test_config_rejections_share_start_budget(); ++ran; std::cout << "PASS test_config_rejections_share_start_budget\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_replaced_color_write") { test_replaced_color_write(); ++ran; std::cout << "PASS test_replaced_color_write\n"; }

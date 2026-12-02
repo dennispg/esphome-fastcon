@@ -14,7 +14,8 @@ namespace esphome
         static const char *const TAG = "fastcon.controller";
 
         bool FastconController::queueCommand(uint32_t light_id_, const std::vector<uint8_t> &data,
-                                             std::function<void()> on_sent)
+                                             std::function<void()> on_sent,
+                                             const std::vector<uint8_t> &member_light_ids, bool changes_color)
         {
             std::lock_guard<std::mutex> lock(queue_mutex_);
 
@@ -34,7 +35,8 @@ namespace esphome
                         // failure budget across the replacement, so a persistently rejected start
                         // cannot get a fresh budget from every write and starve the other lights.
                         const uint8_t carried_rejections = cmd.start_rejections;
-                        cmd = Command{light_id_, data, repeat_count_, std::move(on_sent), ++next_generation_};
+                        cmd = Command{light_id_, data, repeat_count_, std::move(on_sent), ++next_generation_,
+                                      0, member_light_ids, changes_color};
                         cmd.start_rejections = carried_rejections;
                         ESP_LOGV(TAG, "Replaced pending command for light %u", (unsigned) light_id_);
                         return true;
@@ -53,9 +55,33 @@ namespace esphome
                 return false;
             }
 
-            queue_.push_back(Command{light_id_, data, repeat_count_, std::move(on_sent), ++next_generation_});
+            queue_.push_back(Command{light_id_, data, repeat_count_, std::move(on_sent), ++next_generation_,
+                                     0, member_light_ids, changes_color});
             ESP_LOGV(TAG, "Command queued, queue size: %u", (unsigned) queue_.size());
             return true;
+        }
+
+        bool FastconController::color_in_flight(uint8_t id, bool is_group,
+                                                const std::vector<uint8_t> &member_light_ids) const
+        {
+            const uint32_t key = is_group ? GROUP_QUEUE_KEY + id : id;
+            const auto contains = [](const std::vector<uint8_t> &ids, uint32_t target) {
+                return std::find(ids.begin(), ids.end(), target) != ids.end();
+            };
+            const auto affects = [&](const Command &cmd) {
+                if (!cmd.on_sent || !cmd.changes_color)
+                    return false;
+                if (cmd.light_id == key || cmd.light_id == GROUP_QUEUE_KEY || key == GROUP_QUEUE_KEY)
+                    return true;
+                if (contains(cmd.member_light_ids, key) || contains(member_light_ids, cmd.light_id))
+                    return true;
+                return std::any_of(member_light_ids.begin(), member_light_ids.end(),
+                                   [&](uint8_t member) { return contains(cmd.member_light_ids, member); });
+            };
+            std::lock_guard<std::mutex> lock(queue_mutex_);
+            if (active_command_pending_ && affects(active_command_))
+                return true;
+            return std::any_of(queue_.begin(), queue_.end(), affects);
         }
 
         void FastconController::retain_failed_command_(const Command &cmd)
@@ -582,7 +608,8 @@ namespace esphome
             // repeats), so an older single-bulb command can't go out after it and undo it. Likewise a
             // pending "on" from starting an effect on this group, which would follow this command.
             drop_queued_(member_light_ids, {GROUP_ON_QUEUE_KEY + group_id});
-            return queueCommand(GROUP_QUEUE_KEY + group_id, generate_command(5, 0, inner, true), std::move(on_sent));
+            return queueCommand(GROUP_QUEUE_KEY + group_id, generate_command(5, 0, inner, true),
+                                std::move(on_sent), member_light_ids, light_data.size() == 6);
         }
 
         bool FastconController::send_group_scene(uint8_t group_id, bool flash, uint8_t speed, std::vector<uint8_t> steps,

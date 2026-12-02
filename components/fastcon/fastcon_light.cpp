@@ -168,7 +168,9 @@ namespace esphome
             if (light_data.size() != 6)
                 return light_data;
             auto shown = shown_bytes(light_data);
-            if (shown == this->shown_ && !resent && !this->controller_->color_in_flight())
+            if (shown == this->shown_ && !resent && !this->controller_->color_in_flight(
+                    this->is_group_ ? this->group_id_ : this->light_id_, this->is_group_,
+                    this->is_group_ ? this->get_member_ids_() : std::vector<uint8_t>{}))
                 return {light_data[0]};
             return light_data;
         }

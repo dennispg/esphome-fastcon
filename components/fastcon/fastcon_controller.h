@@ -34,20 +34,13 @@ namespace esphome
             std::vector<uint8_t> single_control(uint32_t addr, const std::vector<uint8_t> &light_data);
 
             bool queueCommand(uint32_t light_id_, const std::vector<uint8_t> &data,
-                              std::function<void()> on_sent = {});
+                              std::function<void()> on_sent = {},
+                              const std::vector<uint8_t> &member_light_ids = {}, bool changes_color = true);
 
-            // While a full-color command is active or still queued, an old baseline cannot
-            // safely license a short command: the queued write may reach the bulb after
-            // ours, turning the short command into a no-op that leaves the bulb in the
-            // wrong color.
-            bool color_in_flight() const
-            {
-                if (active_on_sent_)
-                    return true;
-                std::lock_guard<std::mutex> lock(queue_mutex_);
-                return std::any_of(queue_.begin(), queue_.end(),
-                                   [](const Command &cmd) { return static_cast<bool>(cmd.on_sent); });
-            }
+            // Only pending full-color commands whose targets overlap this bulb/group
+            // invalidate its baseline. Group 0 always overlaps every light.
+            bool color_in_flight(uint8_t id, bool is_group = false,
+                                 const std::vector<uint8_t> &member_light_ids = {}) const;
             void clear_queue();
             bool is_queue_empty() const
             {
@@ -122,6 +115,9 @@ namespace esphome
                 std::function<void()> on_sent{};
                 uint64_t generation{0};
                 uint8_t start_rejections{0};
+                std::vector<uint8_t> member_light_ids{};
+                // Short group ON callbacks remember brightness, not a new color.
+                bool changes_color{true};
             };
             static constexpr uint8_t MAX_START_REJECTIONS = 3;
 
