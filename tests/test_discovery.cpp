@@ -697,6 +697,45 @@ static void test_config_async_failure_no_sent()
     }
 }
 
+static void test_start_rejection_missing_raw_completion()
+{
+    const auto saved_now = test_now;
+    test_now = UINT32_MAX - 100; // exercise unsigned elapsed time across millis() wrap
+    TestController controller;
+    controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    controller.auto_raw_completion = false;
+    int dropped_sent = 0;
+    controller.queueCommand(1, controller.single_control(1, {0xff}), [&] { ++dropped_sent; });
+    controller.queueCommand(2, controller.single_control(2, {0xff}));
+    test_start_advertise_result = 1;
+    const auto starts = test_start_advertise_calls;
+    const auto stops = test_stop_advertising_calls;
+    for (int attempt = 0; attempt < 3; ++attempt)
+    {
+        controller.loop();
+        assert(test_start_advertise_calls == starts + attempt + 1);
+        test_now += 999;
+        controller.loop();
+        assert(test_start_advertise_calls == starts + attempt + 1 && "wait must allow a late raw completion");
+        test_now += 1;
+        controller.loop();
+        assert(!controller.queue_.empty() &&
+               (attempt < 2 ? controller.queue_.front().light_id == 1 : controller.queue_.front().light_id == 2) &&
+               "lost raw completion after synchronous start rejection must expire and obey the cap");
+        // A completion arriving after expiry cannot run the old callback.
+        esp_ble_gap_cb_param_t late{};
+        controller.gap_event_handler(ESP_GAP_BLE_ADV_DATA_RAW_SET_COMPLETE_EVT, &late);
+        assert(dropped_sent == 0);
+        test_now += 250;
+    }
+    assert(test_stop_advertising_calls == stops && "rejected start needs no stop event for recovery");
+    test_start_advertise_result = ESP_OK;
+    controller.auto_raw_completion = true;
+    const auto frames = drain_controls(controller);
+    assert(frames.size() == 1 && frames.front()[1] == 2 && dropped_sent == 0);
+    test_now = saved_now;
+}
+
 static void test_start_persistent_rejection()
 {
     TestController controller;
@@ -2006,6 +2045,7 @@ int main(int argc, char **argv)
         else if (which == "group-preeffect-drop") test_group_scene_preeffect_drop_drops_scene();
         else if (which == "start-mixed") test_start_mixed_failures_accumulate();
         else if (which == "start-persistent") test_start_persistent_rejection();
+        else if (which == "start-missing-raw") test_start_rejection_missing_raw_completion();
         else if (which == "start-single") test_start_single_rejection_paced_recovery();
         else if (which == "config-immediate") test_config_immediate_failure_retry();
         else if (which == "config-async") test_config_async_failure_no_sent();
@@ -2057,6 +2097,7 @@ int main(int argc, char **argv)
     test_rejected_key_preserves_factory_retry();
     test_discovery_exit_no_control_frames();
     test_discovery_exit_optin();
+    test_start_rejection_missing_raw_completion();
     test_start_persistent_rejection();
     test_start_single_rejection_paced_recovery();
     test_group_scene_preeffect_drop_drops_scene();

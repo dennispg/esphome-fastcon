@@ -332,6 +332,18 @@ namespace esphome
         void FastconController::loop()
         {
             const uint32_t now = millis();
+            // A synchronous start rejection leaves no advertising to stop. Bound
+            // its raw-set wait here, even while discovery is using the scanner.
+            if (this->adv_state_ == AdvertiseState::IDLE && this->active_command_pending_ &&
+                this->active_start_done_ && !this->active_start_ok_ && !this->active_raw_done_ &&
+                now - this->state_start_time_ >= RAW_COMPLETION_TIMEOUT_MS)
+            {
+                ESP_LOGW(TAG, "Raw advertising data completion missing after rejected start; retrying command");
+                this->active_raw_done_ = true;
+                this->active_raw_ok_ = false;
+                // Finalization charges the rejected advertisement once under the shared cap.
+                this->finish_active_command_();
+            }
 #ifdef USE_FASTCON_DISCOVERY
             if (this->tracker_ != nullptr)
             {

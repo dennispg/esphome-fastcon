@@ -237,6 +237,7 @@ namespace esphome
             bool config_retry_pending_{false};
             uint32_t config_retry_at_{0};
             static constexpr uint32_t CONFIG_RETRY_MS = 250;
+            static constexpr uint32_t RAW_COMPLETION_TIMEOUT_MS = 1000;
             uint64_t next_generation_{0};
             Command active_command_{};
             bool active_command_pending_{false};

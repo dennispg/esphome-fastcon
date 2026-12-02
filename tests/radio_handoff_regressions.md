@@ -19,3 +19,13 @@ The native runner now forwards a test selector to the discovery test executable.
   advertisement consumes one attempt at finalization,
   including asynchronous starts; immediate raw API errors are counted directly.
 - Full native suite: GREEN after the change.
+
+## Lost raw completion after rejected start (#50)
+
+- `FASTCON_SANITIZE=0 bash tests/run_native_tests.sh start-missing-raw`: RED on
+  the missing-completion expiry assertion; GREEN after adding a 1000 ms wait
+  bound. The rejected start consumes the budget once, not again at timeout.
+- Exercises the 999/1000 ms boundary across millis() wrap, three lost raw
+  completions, capped drop, late completion before retry, no sent callback for
+  rejected commands, no stop-event dependency, and light 2 transmitting.
+- Full native suite: GREEN after the change.
