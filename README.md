@@ -440,7 +440,12 @@ Lights and groups can be changed later from their menu on the FastCon entry.
 
 **Untested with a real export.** The reading follows [ha-esp-ble-bridge](https://github.com/Zoft123/ha-esp-ble-bridge), which imports real exports, and is tested against files built the same way. If yours isn't read correctly, please report it.
 
-In the brMesh app, pair your bulbs as usual, then use the app's export. It saves a file named `BRMESH_BACKUP…`. Get that file to the device you use Home Assistant on, and upload it in the setup form. Pasting the file's contents works too, as does the text of the app's Share QR code.
+Pair your bulbs in the brMesh app as usual. The integration then reads either of two things from the app. Which one your version of the app offers varies:
+
+- **The Share QR code.** The app shows it to hand the mesh to another phone. Read the code's text and paste it into the setup form's "Or the export as text" field. To read it on the same phone, take a screenshot and open it with something that reads QR codes from pictures, such as Google Lens or the iPhone's Photos app, then copy the text. It is a long run of letters and digits, not a web address.
+- **The backup file.** Some versions have an export that saves a file named `BRMESH_BACKUP…`. Upload it in the setup form, or paste its contents.
+
+The QR code holds the mesh key and each bulb's name, light ID and type, but no groups. It also only tells six bulb types apart, so check each light's bulb type afterwards. The backup file holds the groups too.
 
 What comes across:
 
@@ -448,7 +453,7 @@ What comes across:
 |---|---|
 | The mesh key | The mesh's key |
 | Each bulb's name, light ID and type | A light with that name, ID and bulb type |
-| Each group's name and number, and which group each bulb is in | A group with those bulbs as members |
+| Each group's name and number, and which group each bulb is in (backup file only) | A group with those bulbs as members |
 
 What doesn't:
 
