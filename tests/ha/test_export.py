@@ -10,7 +10,6 @@ from unittest.mock import patch
 import pytest
 from cryptography.hazmat.primitives import padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-from homeassistant.config_entries import SOURCE_USER
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 
@@ -22,7 +21,6 @@ from custom_components.fastcon.const import (
     CONF_LIGHT_ID,
     CONF_MEMBERS,
     CONF_MESH_KEY,
-    DOMAIN,
     KIND_CCT,
     KIND_RGB,
     KIND_RGB_CCT,
@@ -32,7 +30,7 @@ from custom_components.fastcon.const import (
 )
 from custom_components.fastcon.export import ExportError, parse_export
 
-from .conftest import BRIDGE, MESH_KEY, light_subentry, setup_mesh
+from .conftest import BRIDGE, MESH_KEY, light_subentry, setup_mesh, start_setup
 
 # The file selector hands the flow an upload's id
 UPLOAD_ID = "0123456789abcdef0123456789abcdef"
@@ -164,11 +162,7 @@ def test_what_is_not_an_export(text: str, reason: str) -> None:
 
 
 async def start_user_flow(hass: HomeAssistant) -> str:
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": SOURCE_USER}
-    )
-    assert result["step_id"] == "user"
-    return result["flow_id"]
+    return await start_setup(hass, "app_export")
 
 
 async def test_setup_from_an_export_adds_its_lights_and_groups(
@@ -223,13 +217,40 @@ async def test_setup_from_an_uploaded_export(
     assert len(result["result"].subentries) == 6
 
 
-async def test_setup_needs_a_key_or_an_export(hass: HomeAssistant, bridge) -> None:
+async def test_setup_from_the_app_needs_an_export(hass: HomeAssistant, bridge) -> None:
     flow_id = await start_user_flow(hass)
     result = await hass.config_entries.flow.async_configure(
         flow_id, {CONF_BRIDGE: BRIDGE}
     )
     assert result["type"] is FlowResultType.FORM
-    assert result["errors"] == {"base": "mesh_key_or_export"}
+    assert result["errors"] == {"base": "no_export"}
+
+
+async def test_an_export_without_a_key_asks_for_it(hass: HomeAssistant, bridge) -> None:
+    lights_only = json.dumps({"BleDv": [{"addr": 1, "name": "Sofa", "type": 43050}]})
+    flow_id = await start_user_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        flow_id, {CONF_BRIDGE: BRIDGE, "export_text": lights_only}
+    )
+    assert result["errors"] == {CONF_MESH_KEY: "export_without_key"}
+
+    result = await hass.config_entries.flow.async_configure(
+        flow_id,
+        {CONF_BRIDGE: BRIDGE, "export_text": lights_only, CONF_MESH_KEY: MESH_KEY},
+    )
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_MESH_KEY] == MESH_KEY
+    assert len(result["result"].subentries) == 1
+
+
+async def test_pasted_yaml_is_not_an_export(hass: HomeAssistant, bridge) -> None:
+    flow_id = await start_user_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        flow_id,
+        {CONF_BRIDGE: BRIDGE, "export_text": 'fastcon:\n  mesh_key: "12345678"\n'},
+    )
+    assert result["errors"] == {"base": "invalid_export"}
 
 
 async def test_setup_says_why_an_export_cannot_be_used(

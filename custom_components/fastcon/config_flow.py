@@ -37,7 +37,7 @@ from homeassistant.helpers.selector import (
 )
 
 from . import pairing
-from .bridge import Described, bridge_names
+from .bridge import Described, FastconBridge, bridge_names
 from .const import (
     CONF_BRIDGE,
     CONF_EFFECTS,
@@ -66,8 +66,8 @@ CONF_EXPORT_FILE = "export_file"
 CONF_EXPORT_TEXT = "export_text"
 
 _EXPORT_FIELDS = {
-    vol.Optional(CONF_EXPORT_FILE): FileSelector(FileSelectorConfig(accept="*/*")),
     vol.Optional(CONF_EXPORT_TEXT): TextSelector(TextSelectorConfig(multiline=True)),
+    vol.Optional(CONF_EXPORT_FILE): FileSelector(FileSelectorConfig(accept="*/*")),
 }
 
 
@@ -131,7 +131,30 @@ class FastconConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        return await self._async_step_mesh("user", user_input)
+        """Ask where the mesh's lights should come from."""
+        if not bridge_names(self.hass):
+            return self.async_abort(reason="no_bridge")
+        return self.async_show_menu(
+            step_id="user", menu_options=["app_export", "from_bridge", "manual"]
+        )
+
+    async def async_step_app_export(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """The key, lights and groups from a brMesh app export."""
+        return await self._async_step_mesh("app_export", user_input)
+
+    async def async_step_from_bridge(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """The lights and groups from the bridge's own YAML; the key is typed in."""
+        return await self._async_step_mesh("from_bridge", user_input)
+
+    async def async_step_manual(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Only the key. Lights are added by hand afterwards."""
+        return await self._async_step_mesh("manual", user_input)
 
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
@@ -153,27 +176,43 @@ class FastconConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
         placeholders = {"export_error": ""}
         if user_input is not None:
-            # A new mesh can come from a brMesh app export, with its lights and groups
-            export = None
-            if entry is None:
+            described: Described | None = None
+            given = (user_input.get(CONF_MESH_KEY) or "").strip()
+            if step_id == "app_export":
                 try:
                     export = await _async_read_export(self.hass, user_input)
                 except ExportError as err:
                     errors["base"] = "invalid_export"
                     placeholders["export_error"] = str(err)
-            typed = (user_input.get(CONF_MESH_KEY) or "").strip()
-            # The export's key is the one its lights obey
-            given = (export.mesh_key if export else None) or typed
+                else:
+                    if export is None:
+                        errors["base"] = "no_export"
+                    else:
+                        described = export.described
+                        # The export's key is the one its lights obey
+                        given = export.mesh_key or given
+                        if not given:
+                            errors[CONF_MESH_KEY] = "export_without_key"
+
             mesh_key = None
             if not errors:
-                if not given:
-                    errors["base"] = "mesh_key_or_export"
+                try:
+                    mesh_key = parse_mesh_key(given).hex()
+                except ValueError:
+                    errors[CONF_MESH_KEY] = "invalid_mesh_key"
+
+            if mesh_key is not None and step_id == "from_bridge":
+                try:
+                    described = await FastconBridge(
+                        self.hass, user_input[CONF_BRIDGE], bytes.fromhex(mesh_key)
+                    ).async_describe()
+                except HomeAssistantError as err:
+                    errors["base"] = err.translation_key or "describe_timeout"
                 else:
-                    try:
-                        mesh_key = parse_mesh_key(given).hex()
-                    except ValueError:
-                        errors[CONF_MESH_KEY] = "invalid_mesh_key"
-            if mesh_key is not None:
+                    if not described.lights and not described.groups:
+                        errors["base"] = "bridge_declares_nothing"
+
+            if mesh_key is not None and not errors:
                 data = {CONF_BRIDGE: user_input[CONF_BRIDGE], CONF_MESH_KEY: mesh_key}
                 if entry is not None:
                     # The entry's update listener reloads it
@@ -184,7 +223,7 @@ class FastconConfigFlow(ConfigFlow, domain=DOMAIN):
                 return self.async_create_entry(
                     title=_title(data),
                     data=data,
-                    subentries=_subentries(export.described) if export else None,
+                    subentries=_subentries(described) if described else None,
                 )
 
         fields: dict[Any, Any] = {
@@ -192,9 +231,10 @@ class FastconConfigFlow(ConfigFlow, domain=DOMAIN):
                 SelectSelectorConfig(options=bridges, mode=SelectSelectorMode.DROPDOWN)
             ),
         }
-        if entry is None:
-            fields[vol.Optional(CONF_MESH_KEY)] = TextSelector()
+        if step_id == "app_export":
             fields.update(_EXPORT_FIELDS)
+            # Only for an export that holds no key
+            fields[vol.Optional(CONF_MESH_KEY)] = TextSelector()
         else:
             fields[vol.Required(CONF_MESH_KEY)] = TextSelector()
         suggested = _without_upload(user_input) or (dict(entry.data) if entry else None)

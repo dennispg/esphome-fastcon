@@ -430,9 +430,10 @@ Use it or the YAML lights above for a given bulb, not both.
 
    [![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=fastcon)
 
-4. Choose the bridge, then give one of these:
-   - **A brMesh app export.** The mesh key is read from it, and its lights and groups are added with their names, IDs and bulb types. See [Importing from the brMesh app](#importing-from-the-brmesh-app).
-   - **Your [mesh key](#finding-your-mesh-key).** Then, on the FastCon entry, use **Add light** for each bulb (a name, its light ID from 1 to 255, and which LEDs it has) and optionally **Add group** for each group (a name, the group ID, its member lights and its effects).
+4. Pick where the mesh's lights should come from:
+   - **The brMesh app.** Paste its Share QR code's text, or give its backup file. The mesh key is read from it, and its lights are added with their names, IDs and bulb types. See [Importing from the brMesh app](#importing-from-the-brmesh-app).
+   - **The lights in the bridge's ESPHome YAML.** For a bridge that still has its `light:` entries. Type the [mesh key](#finding-your-mesh-key) from its YAML, and the bridge reports its lights, groups and effects. See [Moving over from YAML lights](#moving-over-from-yaml-lights). The YAML itself can't be pasted in.
+   - **Nowhere yet.** Type the mesh key. Then, on the FastCon entry, use **Add light** for each bulb (a name, its light ID from 1 to 255, and which LEDs it has) and optionally **Add group** for each group (a name, the group ID, its member lights and its effects).
 
 Lights and groups can be changed later from their menu on the FastCon entry.
 
@@ -473,9 +474,11 @@ The export is encrypted with a key that is the same in every copy of the app, so
 If the ESP32 already has your lights in its YAML, the integration can read them from it, so nothing has to be typed in again:
 
 1. Add `bridge: true` (and `custom_services: true` under `api:`) to the configuration, keep the lights as they are, and flash.
-2. Set up the integration as above, with that device as the bridge.
-3. On the FastCon entry, choose **Configure > Import lights from the bridge**. It lists the lights and groups the device declares that aren't in Home Assistant yet. Names, IDs, bulb types, group members and `fastcon_scene` effects come across. Other effects and options such as transitions don't.
+2. Set up the integration as above. Choose **The lights in the bridge's ESPHome YAML**, pick that device as the bridge, and type the mesh key from its YAML. The device doesn't give out the key itself.
+3. Everything the device declares is added: names, IDs, bulb types, group members and `fastcon_scene` effects. Other effects and options such as transitions don't come across. Delete any light or group you don't want from its menu.
 4. Remove the `light:` entries from the ESP32's configuration (and `mesh_key`, if you like) and flash again.
+
+For a mesh that is already set up, **Configure > Import lights from the bridge** on the FastCon entry does the same, and lets you pick which of the lights and groups not yet in Home Assistant to add.
 
 Between steps 3 and 4 each bulb has two entities in Home Assistant, the old ESPHome one and the new one. They work, but each only knows about its own commands. The old entities' history and any automations that use them don't move to the new ones.
 

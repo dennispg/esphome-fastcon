@@ -127,6 +127,20 @@ def mesh_entry(*subentries: ConfigSubentryData) -> MockConfigEntry:
     )
 
 
+async def start_setup(hass: HomeAssistant, source: str) -> str:
+    """Start adding a mesh and pick where its lights come from. Returns the flow id."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": "user"}
+    )
+    assert result["type"] == "menu"
+    assert result["step_id"] == "user"
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": source}
+    )
+    assert result["step_id"] == source
+    return result["flow_id"]
+
+
 async def setup_mesh(
     hass: HomeAssistant, *subentries: ConfigSubentryData
 ) -> MockConfigEntry:

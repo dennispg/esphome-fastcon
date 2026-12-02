@@ -17,18 +17,20 @@ from custom_components.fastcon.const import (
     SUBENTRY_LIGHT,
 )
 
-from .conftest import BRIDGE, MESH_KEY, light_subentry, register_bridge, setup_mesh
+from .conftest import (
+    BRIDGE,
+    MESH_KEY,
+    light_subentry,
+    register_bridge,
+    setup_mesh,
+    start_setup,
+)
 
 
 async def test_user_flow_creates_a_mesh(hass: HomeAssistant, bridge) -> None:
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": SOURCE_USER}
-    )
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "user"
-
+    flow_id = await start_setup(hass, "manual")
     result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_BRIDGE: BRIDGE, CONF_MESH_KEY: "12 34 56 78"}
+        flow_id, {CONF_BRIDGE: BRIDGE, CONF_MESH_KEY: "12 34 56 78"}
     )
     await hass.async_block_till_done()
     assert result["type"] is FlowResultType.CREATE_ENTRY
@@ -45,11 +47,9 @@ async def test_user_flow_without_a_bridge_aborts(hass: HomeAssistant) -> None:
 
 
 async def test_user_flow_rejects_a_bad_key(hass: HomeAssistant, bridge) -> None:
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": SOURCE_USER}
-    )
+    flow_id = await start_setup(hass, "manual")
     result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_BRIDGE: BRIDGE, CONF_MESH_KEY: "nothex"}
+        flow_id, {CONF_BRIDGE: BRIDGE, CONF_MESH_KEY: "nothex"}
     )
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {CONF_MESH_KEY: "invalid_mesh_key"}
@@ -59,11 +59,9 @@ async def test_user_flow_rejects_a_mesh_already_set_up(
     hass: HomeAssistant, bridge
 ) -> None:
     await setup_mesh(hass)
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": SOURCE_USER}
-    )
+    flow_id = await start_setup(hass, "manual")
     result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_BRIDGE: BRIDGE, CONF_MESH_KEY: MESH_KEY}
+        flow_id, {CONF_BRIDGE: BRIDGE, CONF_MESH_KEY: MESH_KEY}
     )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "already_configured"

@@ -3,18 +3,51 @@
     "step": {
       "user": {
         "title": "FastCon mesh",
-        "description": "Bulbs are reached through an ESPHome device that runs the fastcon component with `bridge: true`.\n\nGive the mesh key, or an export from the brMesh app. An export holds the key, and its lights and groups are added too.",
+        "description": "Bulbs are reached through an ESPHome device that runs the fastcon component with `bridge: true`. Where should this mesh's lights come from?",
+        "menu_options": {
+          "app_export": "The brMesh app (its Share QR code or backup file)",
+          "from_bridge": "The lights in the bridge's ESPHome YAML",
+          "manual": "Nowhere yet: I'll add them by hand"
+        }
+      },
+      "app_export": {
+        "title": "From the brMesh app",
+        "description": "The app's Share QR code or backup file holds the mesh key and the bulbs. The backup file holds the groups too. Each bulb is added as a light with its name, light ID and bulb type.\n\nFor the QR code: take a screenshot of it, open the screenshot with something that reads QR codes (Google Lens, or the iPhone's Photos app), copy the text and paste it below.",
         "data": {
           "bridge": "Radio bridge",
-          "mesh_key": "Mesh key",
-          "export_file": "brMesh app export",
-          "export_text": "Or the export as text"
+          "export_text": "QR code text, or the backup file's contents",
+          "export_file": "Or upload the backup file",
+          "mesh_key": "Mesh key"
         },
         "data_description": {
           "bridge": "The ESPHome device that sends the commands.",
-          "mesh_key": "8 hex characters, for example 1a2b3c4d. Not needed with an export.",
-          "export_file": "The backup file the app saves with Export.",
-          "export_text": "The contents of that file, or the text of the app's Share QR code."
+          "export_text": "A long run of letters and digits. ESPHome YAML doesn't go here.",
+          "export_file": "The file the app saves with Export, named BRMESH_BACKUP.",
+          "mesh_key": "Leave empty. Only needed if the export turns out to hold no key."
+        }
+      },
+      "from_bridge": {
+        "title": "From the bridge's YAML",
+        "description": "This asks the bridge which lights, groups and `fastcon_scene` effects its ESPHome configuration declares, and adds them all.\n\nThe device must already run with `bridge: true` and still have its `light:` entries. It doesn't give out the mesh key, so copy that from the `mesh_key:` line of its YAML. There is nowhere to paste the YAML itself.\n\nAfterwards, remove the `light:` entries from the YAML and flash again, so each bulb is controlled from one place.",
+        "data": {
+          "bridge": "Radio bridge",
+          "mesh_key": "Mesh key"
+        },
+        "data_description": {
+          "bridge": "The ESPHome device that sends the commands and declares the lights.",
+          "mesh_key": "8 hex characters, for example 1a2b3c4d."
+        }
+      },
+      "manual": {
+        "title": "Mesh key only",
+        "description": "The mesh is added without lights. Add each one from the mesh's entry afterwards, or import them there later.",
+        "data": {
+          "bridge": "Radio bridge",
+          "mesh_key": "Mesh key"
+        },
+        "data_description": {
+          "bridge": "The ESPHome device that sends the commands.",
+          "mesh_key": "8 hex characters, for example 1a2b3c4d. The README explains how to find it."
         }
       },
       "reconfigure": {
@@ -31,8 +64,12 @@
     },
     "error": {
       "invalid_mesh_key": "The mesh key is 4 bytes, written as 8 hex characters.",
-      "mesh_key_or_export": "Give the mesh key, or an export from the brMesh app that holds it.",
-      "invalid_export": "The export can't be used: {export_error}."
+      "no_export": "Paste the QR code's text or the backup file's contents, or upload the file.",
+      "export_without_key": "This export holds no mesh key. Enter the key here.",
+      "invalid_export": "This can't be used: {export_error}. It has to be the brMesh app's QR code text or backup file.",
+      "describe_unsupported": "This bridge can't report its lights. Update the fastcon component on it and flash it again.",
+      "describe_timeout": "The bridge didn't answer. Check that the ESPHome device is online.",
+      "bridge_declares_nothing": "This bridge's ESPHome configuration declares no lights or groups."
     },
     "abort": {
       "already_configured": "This mesh is already set up.",
@@ -52,14 +89,14 @@
       },
       "app_export": {
         "title": "Import from the brMesh app",
-        "description": "Give an export from the brMesh app. Its lights and groups that are not in Home Assistant yet are offered next.",
+        "description": "Give the brMesh app's Share QR code text or its backup file. The lights and groups in it that are not in Home Assistant yet are offered next.",
         "data": {
-          "export_file": "brMesh app export",
-          "export_text": "Or the export as text"
+          "export_text": "QR code text, or the backup file's contents",
+          "export_file": "Or upload the backup file"
         },
         "data_description": {
-          "export_file": "The backup file the app saves with Export.",
-          "export_text": "The contents of that file, or the text of the app's Share QR code."
+          "export_text": "A long run of letters and digits. ESPHome YAML doesn't go here.",
+          "export_file": "The file the app saves with Export, named BRMESH_BACKUP."
         }
       },
       "app_export_pick": {
@@ -92,8 +129,8 @@
       "search": "Looking for bulbs for {seconds} seconds..."
     },
     "error": {
-      "invalid_export": "The export can't be used: {export_error}.",
-      "no_export": "Upload the export or paste its text.",
+      "invalid_export": "This can't be used: {export_error}. It has to be the brMesh app's QR code text or backup file.",
+      "no_export": "Paste the QR code's text or the backup file's contents, or upload the file.",
       "export_other_mesh": "This export is for a mesh with a different key, so its bulbs can't be controlled from this one. Add it as its own mesh."
     },
     "abort": {

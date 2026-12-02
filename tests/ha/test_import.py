@@ -20,7 +20,7 @@ from custom_components.fastcon.const import (
     KIND_WHITE,
 )
 
-from .conftest import BRIDGE, light_subentry, setup_mesh
+from .conftest import BRIDGE, MESH_KEY, light_subentry, setup_mesh, start_setup
 
 # What the firmware reports for tests/test-bridge-lights.yaml
 REPORT = [
@@ -159,6 +159,51 @@ async def test_import_from_a_bridge_that_does_not_answer(
     result = await start_import(hass, entry)
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "describe_timeout"
+
+
+async def test_setup_from_the_bridge_adds_what_it_declares(
+    hass: HomeAssistant, bridge
+) -> None:
+    register_describe(hass, REPORT)
+    flow_id = await start_setup(hass, "from_bridge")
+    result = await hass.config_entries.flow.async_configure(
+        flow_id, {"bridge": BRIDGE, "mesh_key": MESH_KEY}
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"] == {"bridge": BRIDGE, "mesh_key": MESH_KEY}
+    subentries = {
+        subentry.unique_id: subentry
+        for subentry in result["result"].subentries.values()
+    }
+    assert sorted(subentries) == ["1", "2", "3", "group_0", "group_1"]
+    assert [effect["name"] for effect in subentries["group_1"].data[CONF_EFFECTS]] == [
+        "Red Flash",
+        "Rainbow Fade",
+    ]
+    assert hass.states.get("light.room") is not None
+
+
+async def test_setup_from_a_bridge_that_cannot_report(
+    hass: HomeAssistant, bridge
+) -> None:
+    flow_id = await start_setup(hass, "from_bridge")
+    result = await hass.config_entries.flow.async_configure(
+        flow_id, {"bridge": BRIDGE, "mesh_key": MESH_KEY}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "describe_unsupported"}
+
+
+async def test_setup_from_a_bridge_without_lights(hass: HomeAssistant, bridge) -> None:
+    register_describe(hass, [REPORT[-1]])
+    flow_id = await start_setup(hass, "from_bridge")
+    result = await hass.config_entries.flow.async_configure(
+        flow_id, {"bridge": BRIDGE, "mesh_key": MESH_KEY}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "bridge_declares_nothing"}
 
 
 def test_bulb_types_from_the_supports_options() -> None:
