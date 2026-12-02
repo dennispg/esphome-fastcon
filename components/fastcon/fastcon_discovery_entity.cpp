@@ -12,11 +12,16 @@ namespace esphome
         static std::string mac_line(const DiscoveredBulb &bulb)
         {
             char line[80];
-            const uint64_t mac = bulb.mac;
-            snprintf(line, sizeof(line), "%u: %02x:%02x:%02x:%02x:%02x:%02x (%s)", (unsigned) bulb.light_id,
-                     (int) ((mac >> 40) & 0xff), (int) ((mac >> 32) & 0xff), (int) ((mac >> 24) & 0xff),
-                     (int) ((mac >> 16) & 0xff), (int) ((mac >> 8) & 0xff), (int) (mac & 0xff),
-                     bulb.claimed != 0 ? "claimed" : "pending");
+            const auto &did = bulb.did;
+            bool known = false;
+            for (uint8_t byte : did)
+                known |= byte != 0;
+            if (known)
+                snprintf(line, sizeof(line), "%u: %02x:%02x:%02x:%02x:%02x:%02x (%s)", (unsigned) bulb.light_id,
+                         did[5], did[4], did[3], did[2], did[1], did[0], bulb.claimed != 0 ? "claimed" : "pending");
+            else
+                snprintf(line, sizeof(line), "%u: identity unknown (%s)", (unsigned) bulb.light_id,
+                         bulb.claimed != 0 ? "claimed" : "pending");
             return line;
         }
 
