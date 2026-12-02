@@ -228,6 +228,16 @@ namespace esphome
             {
             case AdvertiseState::IDLE:
             {
+                // A synchronously rejected start never reaches the stop handler. Bound
+                // its outstanding raw-set completion here instead of waiting forever.
+                if (this->active_command_pending_ && this->active_start_done_ && !this->active_start_ok_ &&
+                    now - this->state_start_time_ >= RAW_COMPLETION_TIMEOUT_MS)
+                {
+                    ESP_LOGW(TAG, "Raw advertising data completion timed out after rejected start");
+                    this->active_raw_done_ = true;
+                    this->active_raw_ok_ = false;
+                    this->finish_active_command_();
+                }
                 if (this->active_command_pending_ ||
                     (this->config_retry_pending_ && now - this->config_retry_at_ < CONFIG_RETRY_MS))
                     return;

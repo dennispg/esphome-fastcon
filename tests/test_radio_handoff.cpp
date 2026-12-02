@@ -945,9 +945,66 @@ static void test_lost_completion_does_not_wedge_queue()
     assert(sent == 0 && "an unconfirmed send must not update the baseline");
 }
 
+static void test_sync_start_failure_missing_raw_completion()
+{
+    const auto saved_now = test_now;
+    for (uint32_t initial : {0U, UINT32_MAX - 15U})
+    {
+        test_now = initial; // unsigned deadline arithmetic must survive millis() wrap
+        TestController c;
+        c.auto_raw_completion = false;
+        c.set_repeat_count(2);
+        int failed_sent = 0, later_sent = 0;
+        c.queueCommand(1, c.single_control(1, {0xff}), [&] { ++failed_sent; });
+        c.queueCommand(2, c.single_control(2, {0xff}), [&] { ++later_sent; });
+        test_start_advertise_result = 1;
+        const auto starts = test_start_advertise_calls;
+        const auto stops = test_stop_advertising_calls;
+        for (unsigned attempt = 0; attempt < 3; ++attempt)
+        {
+            c.loop();
+            assert(test_start_advertise_calls == starts + attempt + 1);
+            test_now += 999;
+            c.loop();
+            assert(test_start_advertise_calls == starts + attempt + 1 && failed_sent == 0);
+            test_now += 1;
+            c.loop(); // lost raw completion expires, retaining or dropping the attempt
+            test_now += 249;
+            c.loop();
+            assert(test_start_advertise_calls == starts + attempt + 1 && "expired raw waits must back off");
+            test_now += 1;
+        }
+        assert(c.queue_.size() == 1 && c.queue_.front().light_id == 2 &&
+               "missing raw completion after rejected start must be bounded and capped");
+        assert(test_stop_advertising_calls == stops && "synchronous start failures never enter the stop handler");
+        c.auto_raw_completion = true;
+        test_start_advertise_result = ESP_OK;
+        assert(drain_controls(c).size() == 2 && later_sent == 2 && failed_sent == 0);
+    }
+
+    // A delayed raw completion arriving before the deadline finishes the rejected
+    // attempt normally, without charging a second rejection or invoking on_sent.
+    TestController c;
+    c.auto_raw_completion = false;
+    int sent = 0;
+    c.queueCommand(1, c.single_control(1, {0xff}), [&] { ++sent; });
+    test_start_advertise_result = 1;
+    c.loop();
+    test_now += 999;
+    c.loop();
+    esp_ble_gap_cb_param_t raw{};
+    c.gap_event_handler(ESP_GAP_BLE_ADV_DATA_RAW_SET_COMPLETE_EVT, &raw);
+    assert(c.queue_.size() == 1 && c.queue_.front().start_rejections == 1 && sent == 0);
+    test_start_advertise_result = ESP_OK;
+    c.auto_raw_completion = true;
+    assert(drain_controls(c).size() == 1 && sent == 1);
+    test_now = saved_now;
+}
+
 int main(int argc, char **argv)
 {
     unsigned ran = 0;
+    if (argc == 1 || std::string(argv[1]) == "test_sync_start_failure_missing_raw_completion") { test_sync_start_failure_missing_raw_completion(); ++ran; std::cout << "PASS test_sync_start_failure_missing_raw_completion\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_config_rejections_share_start_budget") { test_config_rejections_share_start_budget(); ++ran; std::cout << "PASS test_config_rejections_share_start_budget\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_replaced_color_write") { test_replaced_color_write(); ++ran; std::cout << "PASS test_replaced_color_write\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_group_replacement_order") { test_group_replacement_order(); ++ran; std::cout << "PASS test_group_replacement_order\n"; }
