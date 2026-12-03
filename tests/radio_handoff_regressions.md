@@ -14,8 +14,10 @@ The native runner now forwards a test selector to the discovery test executable.
   both completion orders and mixed raw/start errors, no false sent callback,
   and the later light actually transmitting.
 - `FASTCON_SANITIZE=0 bash tests/run_native_tests.sh config-start-shared`: RED
-  on double-counting a synchronous start error plus failed raw completion in one
-  advertisement; GREEN after centralizing failure accounting. Every failed
+  at `6bf9ac13` because a subsequent immediate raw-config rejection does not
+  increment the shared count from one to two; GREEN after centralizing failure
+  accounting. The test also checks that a synchronous start error plus failed
+  raw completion in one advertisement consumes only one attempt. Every failed
   advertisement consumes one attempt at finalization,
   including asynchronous starts; immediate raw API errors are counted directly.
 - Full native suite: GREEN after the change.
