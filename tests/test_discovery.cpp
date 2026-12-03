@@ -884,6 +884,61 @@ static void test_start_rejection_missing_raw_completion()
     test_now = saved_now;
 }
 
+static void test_late_raw_completion_after_retry()
+{
+    for (int repeat : {1, 3})
+    {
+        TestController controller;
+        controller.auto_raw_completion = false;
+        controller.set_repeat_count(repeat);
+        controller.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+        int sent = 0;
+        controller.queueCommand(1, controller.single_control(1, {0xff, 1, 2, 3, 0, 0}), [&] { ++sent; });
+        controller.queueCommand(2, controller.single_control(2, {0xff}));
+        const auto configs = test_advertisements.size();
+        const auto starts = test_start_advertise_calls;
+
+        // A: raw accepted, start synchronously rejected, raw completion delayed.
+        test_start_advertise_result = 1;
+        controller.loop();
+        test_now += 1000;
+        controller.loop();
+        assert(controller.queue_.front().start_rejections == 1 && sent == 0);
+        test_now += 249;
+        controller.loop();
+        assert(test_advertisements.size() == configs + 1 && "timeout retry must respect the backoff");
+        test_now += 1;
+        test_start_advertise_result = ESP_OK;
+        controller.loop(); // B: raw and start requests accepted.
+        assert(test_advertisements.size() == configs + 2 && test_start_advertise_calls == starts + 2);
+
+        esp_ble_gap_cb_param_t old_raw{}, failed_raw{}, started{};
+        failed_raw.adv_data_raw_cmpl.status = 1;
+        controller.gap_event_handler(ESP_GAP_BLE_ADV_DATA_RAW_SET_COMPLETE_EVT, &old_raw);
+        controller.gap_event_handler(ESP_GAP_BLE_ADV_DATA_RAW_SET_COMPLETE_EVT, &failed_raw);
+        controller.gap_event_handler(ESP_GAP_BLE_ADV_START_COMPLETE_EVT, &started);
+        assert(sent == 0 && "A's delayed raw success must not hide B's raw failure or confirm its color");
+        assert(controller.queue_.front().light_id == 1 && controller.queue_.front().start_rejections == 2 &&
+               "B's raw failure must consume exactly one more attempt under the shared cap");
+
+        // Stop B normally, then reject C's raw request to exhaust the same cap.
+        test_now += 250;
+        controller.loop();
+        test_now += 10;
+        controller.loop();
+        test_advertise_result = 1;
+        controller.loop();
+        assert(test_advertisements.size() == configs + 3 && test_start_advertise_calls == starts + 2);
+        assert(controller.queue_.size() == 1 && controller.queue_.front().light_id == 2 &&
+               "the cap must remove the failed command and provisional repeats, releasing the later light");
+        test_advertise_result = ESP_OK;
+        controller.auto_raw_completion = true;
+        const auto frames = drain_controls(controller);
+        assert(frames.size() == static_cast<size_t>(repeat) && frames.front()[1] == 2);
+        assert(sent == 0 && controller.is_queue_empty());
+    }
+}
+
 static void test_start_persistent_rejection()
 {
     TestController controller;
@@ -2194,6 +2249,7 @@ int main(int argc, char **argv)
         else if (which == "start-mixed") test_start_mixed_failures_accumulate();
         else if (which == "start-persistent") test_start_persistent_rejection();
         else if (which == "start-missing-raw") test_start_rejection_missing_raw_completion();
+        else if (which == "late-raw-retry") test_late_raw_completion_after_retry();
         else if (which == "start-single") test_start_single_rejection_paced_recovery();
         else if (which == "config-immediate") test_config_immediate_failure_retry();
         else if (which == "config-async") test_config_async_failure_no_sent();
@@ -2252,6 +2308,7 @@ int main(int argc, char **argv)
     test_discovery_exit_no_control_frames();
     test_discovery_exit_optin();
     test_start_rejection_missing_raw_completion();
+    test_late_raw_completion_after_retry();
     test_start_persistent_rejection();
     test_start_single_rejection_paced_recovery();
     test_group_scene_preeffect_drop_drops_scene();

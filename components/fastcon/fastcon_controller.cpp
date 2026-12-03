@@ -262,7 +262,11 @@ namespace esphome
                     ESP_LOGW(TAG, "Bluetooth controller rejected the advertising data (status %d)",
                              (int) param->adv_data_raw_cmpl.status);
                 }
-                if (this->active_command_pending_ && !this->active_raw_done_)
+                // GAP raw completions carry no attempt identifier. After a timeout,
+                // an older success can arrive before this attempt's failure. Keep
+                // accepting raw results until finalization, rather than latching
+                // the first event and hiding the current attempt's rejection.
+                if (this->active_command_pending_)
                 {
                     this->active_raw_done_ = true;
                     this->active_raw_ok_ = param->adv_data_raw_cmpl.status == ESP_BT_STATUS_SUCCESS;
