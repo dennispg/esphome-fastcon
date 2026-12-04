@@ -1115,6 +1115,27 @@ static void test_short_group_on_remembers_confirmed_member_brightness()
     }
 }
 
+static void test_lost_completion_with_unconfirmed_stop_does_not_wedge_queue()
+{
+    TestController c;
+    c.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    int lost_sent = 0;
+    c.queueCommand(1, c.single_control(1, {0xff}), [&] { ++lost_sent; });
+    c.queueCommand(2, c.single_control(2, {0xff}));
+    c.auto_raw_completion = false;  // the raw-set completion is lost
+    c.auto_stop_completion = false; // and the stop is never confirmed either
+    const auto starts = test_start_advertise_calls;
+    for (int tick = 0; tick < 6000; ++tick)
+    {
+        c.loop();
+        test_now += 10;
+    }
+    assert(c.queue_.empty() && "giving up on the stop must also give up on the pending command");
+    // Light 1 uses up its three attempts, and light 2 does the same behind it
+    assert(test_start_advertise_calls - starts == 6 && "each unconfirmed command is capped like a rejected one");
+    assert(lost_sent == 0 && "an unconfirmed send must not update the baseline");
+}
+
 static void test_bridge_payloads_replace_in_place()
 {
     TestController c;
@@ -1137,6 +1158,7 @@ int main(int argc, char **argv)
     if (argc == 1 || std::string(argv[1]) == "test_color_in_flight_is_scoped_to_targets") { test_color_in_flight_is_scoped_to_targets(); ++ran; std::cout << "PASS test_color_in_flight_is_scoped_to_targets\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_sync_start_failure_missing_raw_completion") { test_sync_start_failure_missing_raw_completion(); ++ran; std::cout << "PASS test_sync_start_failure_missing_raw_completion\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_config_rejections_share_start_budget") { test_config_rejections_share_start_budget(); ++ran; std::cout << "PASS test_config_rejections_share_start_budget\n"; }
+    if (argc == 1 || std::string(argv[1]) == "test_lost_completion_with_unconfirmed_stop_does_not_wedge_queue") { test_lost_completion_with_unconfirmed_stop_does_not_wedge_queue(); ++ran; std::cout << "PASS test_lost_completion_with_unconfirmed_stop_does_not_wedge_queue\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_bridge_payloads_replace_in_place") { test_bridge_payloads_replace_in_place(); ++ran; std::cout << "PASS test_bridge_payloads_replace_in_place\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_replaced_color_write") { test_replaced_color_write(); ++ran; std::cout << "PASS test_replaced_color_write\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_group_replacement_order") { test_group_replacement_order(); ++ran; std::cout << "PASS test_group_replacement_order\n"; }

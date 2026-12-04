@@ -580,6 +580,14 @@ namespace esphome
                 if (stop_attempts_ >= STOP_MAX_ATTEMPTS)
                 {
                     ESP_LOGW(TAG, "Advertising stop unconfirmed after %u attempts; assuming idle", (unsigned) stop_attempts_);
+                    // As in the stop handler: a command still waiting for a completion won't get
+                    // one now. Left pending, it would keep IDLE from ever sending again.
+                    if (this->active_command_pending_)
+                    {
+                        this->active_raw_done_ = true;
+                        this->active_start_done_ = true;
+                        this->finish_active_command_();
+                    }
                     adv_state_ = AdvertiseState::GAP;
                     state_start_time_ = now;
                     break;
