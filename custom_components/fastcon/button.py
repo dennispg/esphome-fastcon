@@ -4,13 +4,25 @@ from __future__ import annotations
 
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigSubentry
-from homeassistant.const import EntityCategory
+from homeassistant.const import EntityCategory, Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import FastconConfigEntry
-from .const import CONF_GROUP_ID, CONF_MEMBERS, SUBENTRY_GROUP
+from .const import (
+    CONF_GROUP_ID,
+    CONF_LIGHT_ID,
+    CONF_MEMBERS,
+    DOMAIN,
+    SUBENTRY_GROUP,
+    SUBENTRY_LIGHT,
+)
 from .light import subentry_device_info
+
+
+def _unique_id(subentry: ConfigSubentry) -> str:
+    return f"{subentry.subentry_id}_assign_members"
 
 
 async def async_setup_entry(
@@ -19,17 +31,31 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Add a button for each numbered group that has members."""
+    registry = er.async_get(hass)
+    lights = {
+        subentry.data[CONF_LIGHT_ID]
+        for subentry in entry.subentries.values()
+        if subentry.subentry_type == SUBENTRY_LIGHT
+    }
     for subentry_id, subentry in entry.subentries.items():
+        if subentry.subentry_type != SUBENTRY_GROUP:
+            continue
+        # Only the members that are still lights of this mesh are written to
+        members = [
+            member for member in subentry.data.get(CONF_MEMBERS, []) if member in lights
+        ]
         # Group 0 reaches every bulb as it is, and without members there is
         # nothing to write
-        if (
-            subentry.subentry_type == SUBENTRY_GROUP
-            and subentry.data[CONF_GROUP_ID] != 0
-            and subentry.data.get(CONF_MEMBERS)
-        ):
+        if subentry.data[CONF_GROUP_ID] != 0 and members:
             async_add_entities(
-                [AssignMembersButton(entry, subentry)], config_subentry_id=subentry_id
+                [AssignMembersButton(entry, subentry, members)],
+                config_subentry_id=subentry_id,
             )
+        elif entity_id := registry.async_get_entity_id(
+            Platform.BUTTON, DOMAIN, _unique_id(subentry)
+        ):
+            # The group had a button before its members were taken out
+            registry.async_remove(entity_id)
 
 
 class AssignMembersButton(ButtonEntity):
@@ -39,11 +65,13 @@ class AssignMembersButton(ButtonEntity):
     _attr_translation_key = "assign_members"
     _attr_entity_category = EntityCategory.CONFIG
 
-    def __init__(self, entry: FastconConfigEntry, subentry: ConfigSubentry) -> None:
+    def __init__(
+        self, entry: FastconConfigEntry, subentry: ConfigSubentry, members: list[int]
+    ) -> None:
         self._bridge = entry.runtime_data
         self._group_id: int = subentry.data[CONF_GROUP_ID]
-        self._members: list[int] = list(subentry.data[CONF_MEMBERS])
-        self._attr_unique_id = f"{subentry.subentry_id}_assign_members"
+        self._members = members
+        self._attr_unique_id = _unique_id(subentry)
         self._attr_device_info = subentry_device_info(subentry)
 
     @property

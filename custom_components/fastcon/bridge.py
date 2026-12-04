@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import random
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+import voluptuous as vol
 from homeassistant.const import (
     ATTR_DOMAIN,
     ATTR_SERVICE,
@@ -39,6 +41,8 @@ from .const import (
 from .effects import normalize_effects
 from .protocol import BulbIdentity, CommandEncoder, parse_mesh_key
 
+_LOGGER = logging.getLogger(__name__)
+
 # Queue keys next to the 1-255 light ids, the same ones the firmware uses, so each
 # group and each bulb's set-group command has its own "newest wins" slot
 _GROUP_KEY = 0x10000
@@ -46,24 +50,36 @@ _SET_GROUP_KEY = 0x20000
 _GROUP_ON_KEY = 0x30000
 _PAIRING_KEY = 0x40000
 _PAIRING_COPIES = 3
+_MAX_SEQ = 0x7FFFFFFF
 
+# Where the ESPHome integration keeps a device's own name in its config entry
+_ESPHOME_DEVICE_NAME = "device_name"
 
 DESCRIBE_TIMEOUT = 10.0
 # How long to wait for the bridge to say a payload has gone out. A full queue of 100
 # takes about 6 seconds to empty, but a command that waits that long is better shown.
 SENT_TIMEOUT = 3.0
+# How long an effect waits behind the "on" before it, when the bridge's reports
+# can't be waited for
+SCENE_DELAY = 0.3
 
 
 @dataclass
 class Described:
-    """The lights and groups an ESPHome device declares, as subentry data."""
+    """The lights and groups an ESPHome device or an app export declares."""
 
-    # Each is (title, data)
+    # Each is (title, data), the data being a subentry's
     lights: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     groups: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     # The key those lights are controlled with, as 8 hex characters. None from a
     # device that has no key, or whose firmware doesn't report it.
     mesh_key: str | None = None
+    # One line for each thing that was left out, saying why
+    skipped: list[str] = field(default_factory=list)
+    # False when the device said it sent more than arrived
+    complete: bool = True
+    # Whether the source knows the groups' effects (the app's exports don't)
+    has_effects: bool = True
 
 
 def _kind(event: dict[str, Any]) -> str:
@@ -89,28 +105,48 @@ def parse_described(events: list[dict[str, Any]]) -> Described:
     """
     described = Described()
     effects: dict[int, list[dict[str, Any]]] = {}
+    light_ids: set[int] = set()
+    group_ids: set[int] = set()
+    # How many light and group events arrived, readable or not
+    received = {"light": 0, "group": 0}
     for event in events:
+        kind = event.get("type")
+        if kind in received:
+            received[kind] += 1
         try:
-            kind = event.get("type")
             name = str(event.get("name") or "").strip()
             if kind == "light":
                 light_id = int(event["light_id"])
-                described.lights.append(
-                    (
-                        name or f"Light {light_id}",
-                        {CONF_LIGHT_ID: light_id, CONF_KIND: _kind(event)},
+                title = name or f"Light {light_id}"
+                # ESPHome allows two lights with one light ID; the first keeps it
+                if light_id in light_ids:
+                    described.skipped.append(
+                        f"{title}: light ID {light_id} is used twice"
                     )
+                    continue
+                light_ids.add(light_id)
+                described.lights.append(
+                    (title, {CONF_LIGHT_ID: light_id, CONF_KIND: _kind(event)})
                 )
             elif kind == "group":
                 group_id = int(event["group_id"])
+                title = name or f"Group {group_id}"
                 members = sorted(
-                    int(member)
-                    for member in event.get("members", "").split(",")
-                    if member
+                    {
+                        int(member)
+                        for member in event.get("members", "").split(",")
+                        if member
+                    }
                 )
+                if group_id in group_ids:
+                    described.skipped.append(
+                        f"{title}: group ID {group_id} is used twice"
+                    )
+                    continue
+                group_ids.add(group_id)
                 described.groups.append(
                     (
-                        name or f"Group {group_id}",
+                        title,
                         {
                             CONF_GROUP_ID: group_id,
                             CONF_KIND: _kind(event),
@@ -128,16 +164,27 @@ def parse_described(events: list[dict[str, Any]]) -> Described:
                         "steps": list(bytes.fromhex(event["steps"])),
                     }
                 )
-            elif kind == "done" and "mesh_key" in event:
-                described.mesh_key = parse_mesh_key(str(event["mesh_key"])).hex()
-        except (KeyError, ValueError):
+            elif kind == "done":
+                if "mesh_key" in event:
+                    described.mesh_key = parse_mesh_key(str(event["mesh_key"])).hex()
+                for counted in ("light", "group"):
+                    if f"{counted}s" in event:
+                        described.complete &= (
+                            int(event[f"{counted}s"]) == received[counted]
+                        )
+        except (AttributeError, KeyError, TypeError, ValueError):
+            _LOGGER.debug("Left out a %s report that can't be read", kind)
             continue
 
-    for _, data in described.groups:
-        try:
-            data[CONF_EFFECTS] = normalize_effects(_unique_names(data[CONF_EFFECTS]))
-        except ValueError:
-            data[CONF_EFFECTS] = []
+    for title, data in described.groups:
+        usable: list[dict[str, Any]] = []
+        for effect in _unique_names(data[CONF_EFFECTS]):
+            # One effect that can't be used doesn't take the others with it
+            try:
+                usable.extend(normalize_effects([effect]))
+            except ValueError as err:
+                described.skipped.append(f"an effect of {title}: {err}")
+        data[CONF_EFFECTS] = usable
     return described
 
 
@@ -152,12 +199,33 @@ def _unique_names(effects: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return unique
 
 
+def _esphome_data(hass: HomeAssistant, name: str) -> Any | None:
+    """What the ESPHome integration holds for the device while its entry is loaded."""
+    for entry in hass.config_entries.async_entries(ESPHOME_DOMAIN):
+        device = entry.data.get(_ESPHOME_DEVICE_NAME)
+        # The device's name has hyphens where its actions have underscores
+        if isinstance(device, str) and device.replace("-", "_") == name:
+            return getattr(entry, "runtime_data", None)
+    return None
+
+
+def _connected(hass: HomeAssistant, name: str) -> bool | None:
+    """Whether the ESPHome device is connected. None when that can't be told."""
+    available = getattr(_esphome_data(hass, name), "available", None)
+    return available if isinstance(available, bool) else None
+
+
 def bridge_names(hass: HomeAssistant) -> list[str]:
-    """The ESPHome devices that currently offer the radio bridge action."""
+    """The ESPHome devices that offer the radio bridge action and are connected.
+
+    Home Assistant keeps a device's actions while it is offline, so the action
+    alone doesn't say that the device can be reached.
+    """
     return sorted(
-        service.removesuffix(SEND_RAW_SUFFIX)
+        name
         for service in hass.services.async_services_for_domain(ESPHOME_DOMAIN)
         if service.endswith(SEND_RAW_SUFFIX)
+        and _connected(hass, name := service.removesuffix(SEND_RAW_SUFFIX)) is not False
     )
 
 
@@ -175,20 +243,63 @@ class FastconBridge:
         self.lights: dict[int, Any] = {}
         self._listeners: list[Callable[[], None]] = []
         self._unsubscribe: list[CALLBACK_TYPE] = []
-        # Whether the bridge reports deliveries. Older firmware doesn't, so sends only
-        # wait for a report once one has been seen, and stop waiting if one goes missing.
-        self._reports_sent = False
-        # The sends waiting for a report, by queue key
-        self._pending: dict[int, asyncio.Future[bool]] = {}
+        # The ESPHome integration's data for the device, and the way out of
+        # following it
+        self._device: Any | None = None
+        self._unfollow: CALLBACK_TYPE | None = None
+        # Whether to wait for the bridge's delivery reports. They stop being waited
+        # for when one goes missing, until the next one arrives.
+        self._reports_sent = True
+        # Each payload gets a number, which the bridge repeats in its report
+        self._seq = 0
+        # The sends waiting for a report, by queue key: (number, result)
+        self._pending: dict[int, list[tuple[int, asyncio.Future[bool]]]] = {}
+
+    @property
+    def connected(self) -> bool | None:
+        """Whether the ESPHome device is connected. None when that can't be told."""
+        return _connected(self._hass, self.name)
 
     @property
     def available(self) -> bool:
-        """Whether the ESPHome device's action exists right now."""
-        return self._hass.services.has_service(ESPHOME_DOMAIN, self._service)
+        """Whether the ESPHome device offers the action and is connected."""
+        return (
+            self._hass.services.has_service(ESPHOME_DOMAIN, self._service)
+            and self.connected is not False
+        )
+
+    @callback
+    def _changed(self) -> None:
+        self._follow_device()
+        for listener in list(self._listeners):
+            listener()
+
+    @callback
+    def _follow_device(self) -> None:
+        """Hear about the ESPHome device connecting and disconnecting."""
+        device = _esphome_data(self._hass, self.name)
+        if device is self._device:
+            return
+        self._stop_following()
+        self._device = device
+        subscribe = getattr(device, "async_subscribe_device_updated", None)
+        if subscribe is not None:
+            self._unfollow = subscribe(self._changed)
+
+    @callback
+    def _stop_following(self) -> None:
+        if self._unfollow is not None:
+            try:
+                self._unfollow()
+            except (KeyError, ValueError):
+                # The ESPHome entry was unloaded, and its subscriptions with it
+                pass
+        self._unfollow = None
+        self._device = None
 
     @callback
     def async_start(self) -> None:
-        """Follow the action appearing and disappearing."""
+        """Follow the device coming and going, and its delivery reports."""
 
         @callback
         def is_bridge_service(data: dict) -> bool:
@@ -199,36 +310,51 @@ class FastconBridge:
 
         @callback
         def changed(_: Event) -> None:
-            for listener in list(self._listeners):
-                listener()
+            self._changed()
 
+        # The ESPHome integration registers the action each time it sets the device
+        # up, so this also picks up a device that was added or reloaded later
         self._unsubscribe = [
             self._hass.bus.async_listen(event, changed, event_filter=is_bridge_service)
             for event in (EVENT_SERVICE_REGISTERED, EVENT_SERVICE_REMOVED)
         ]
+        self._follow_device()
 
-        # The device reports its name with hyphens; its actions use underscores
         @callback
         def sent(event: Event) -> None:
-            if str(event.data.get("device", "")).replace("-", "_") != self.name:
+            if not self.is_from_bridge(event):
                 return
             self._reports_sent = True
             try:
                 key = int(event.data["key"])
-            except (KeyError, ValueError):
+            except (KeyError, TypeError, ValueError):
                 return
-            pending = self._pending.pop(key, None)
-            if pending is not None and not pending.done():
-                pending.set_result(event.data.get("result") != "dropped")
+            try:
+                seq = int(event.data["seq"])
+            except (KeyError, TypeError, ValueError):
+                seq = _MAX_SEQ
+            delivered = event.data.get("result") != "dropped"
+            if not delivered:
+                _LOGGER.debug("%s dropped payload %s (key %s)", self.name, seq, key)
+
+            # A payload that was replaced on the bridge before it went out has no
+            # report of its own: what became of its replacement is its result too
+            waiting = self._pending.pop(key, [])
+            for number, result in waiting:
+                if number <= seq and not result.done():
+                    result.set_result(delivered)
+            if later := [item for item in waiting if item[0] > seq]:
+                self._pending[key] = later
 
         self._unsubscribe.append(self._hass.bus.async_listen(SENT_EVENT, sent))
 
     @callback
     def async_stop(self) -> None:
-        """Stop following the action."""
+        """Stop following the device."""
         for unsubscribe in self._unsubscribe:
             unsubscribe()
         self._unsubscribe = []
+        self._stop_following()
 
     @callback
     def async_add_listener(self, listener: Callable[[], None]) -> CALLBACK_TYPE:
@@ -240,6 +366,26 @@ class FastconBridge:
             self._listeners.remove(listener)
 
         return remove
+
+    def is_from_bridge(self, event: Event) -> bool:
+        """Whether an event came from this bridge's ESPHome device."""
+        # The device reports its name with hyphens; its actions use underscores
+        return str(event.data.get("device", "")).replace("-", "_") == self.name
+
+    def diagnostics(self) -> dict[str, Any]:
+        """The bridge's state, for a diagnostics download. Never the mesh key."""
+        return {
+            "name": self.name,
+            "available": self.available,
+            "connected": self.connected,
+            "can_listen": self.can_listen,
+            "can_describe": self._hass.services.has_service(
+                ESPHOME_DOMAIN, f"{self.name}{DESCRIBE_SUFFIX}"
+            ),
+            "waits_for_reports": self._reports_sent,
+            "payloads_sent": self._seq,
+            "waiting_for_report": sum(len(items) for items in self._pending.values()),
+        }
 
     async def async_send_light(self, light_id: int, light_data: bytes) -> None:
         """Send a command to one bulb.
@@ -261,9 +407,14 @@ class FastconBridge:
         """Start a built-in effect on a group. The bulbs then run it by themselves."""
         # The bulbs have to be on first: a group "on" at full brightness, which keeps
         # their color. It has its own queue slot so the effect doesn't replace it.
-        await self._async_send(
+        reported = await self._async_send(
             _GROUP_ON_KEY + group_id, self._encoder.group(group_id, bytes((0xFF,)))
         )
+        # The effect takes the slot of an older command for the group that is still
+        # queued, which is ahead of the "on". Once the "on" has gone out there is no
+        # such command left; without a report, the queue is given a moment.
+        if not reported:
+            await asyncio.sleep(SCENE_DELAY)
         await self._async_send(
             _GROUP_KEY + group_id,
             self._encoder.scene(group_id, flash, speed, steps),
@@ -287,12 +438,7 @@ class FastconBridge:
 
         They arrive as esphome.fastcon_advertisement events.
         """
-        await self._hass.services.async_call(
-            ESPHOME_DOMAIN,
-            f"{self.name}{LISTEN_SUFFIX}",
-            {"seconds": seconds},
-            blocking=True,
-        )
+        await self._async_call(f"{self.name}{LISTEN_SUFFIX}", {"seconds": seconds})
 
     async def async_send_pairing_scan(self) -> None:
         """Ask bulbs that belong to no mesh to identify themselves."""
@@ -327,12 +473,26 @@ class FastconBridge:
         """Ask the ESPHome device which lights and groups its YAML declares."""
         service = f"{self.name}{DESCRIBE_SUFFIX}"
         if not self._hass.services.has_service(ESPHOME_DOMAIN, service):
-            raise HomeAssistantError(
-                translation_domain=DOMAIN,
-                translation_key="describe_unsupported",
-                translation_placeholders={"bridge": self.name},
-            )
+            raise self._error("describe_unsupported")
 
+        # Events can get lost on the way. The device says how many it sent, so a
+        # report with some missing is asked for once more.
+        for _ in range(2):
+            described = parse_described(await self._async_describe(service, timeout))
+            if described.complete:
+                _LOGGER.debug(
+                    "%s declares %d lights and %d groups",
+                    self.name,
+                    len(described.lights),
+                    len(described.groups),
+                )
+                return described
+            _LOGGER.debug("%s's report arrived with parts missing", self.name)
+        raise self._error("describe_incomplete")
+
+    async def _async_describe(
+        self, service: str, timeout: float
+    ) -> list[dict[str, Any]]:
         # The device repeats this number in its answers, which tells them apart from
         # answers to anyone else's request
         request = random.randrange(1, 2**31)
@@ -349,62 +509,80 @@ class FastconBridge:
 
         unsubscribe = self._hass.bus.async_listen(CONFIG_EVENT, received)
         try:
-            await self._hass.services.async_call(
-                ESPHOME_DOMAIN, service, {"request": request}, blocking=True
-            )
+            await self._async_call(service, {"request": request})
             async with asyncio.timeout(timeout):
                 await done.wait()
         except TimeoutError as err:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN,
-                translation_key="describe_timeout",
-                translation_placeholders={"bridge": self.name},
-            ) from err
+            raise self._error("describe_timeout") from err
         finally:
             unsubscribe()
-        return parse_described(events)
+        return events
 
-    async def _async_send(self, key: int, payload: bytes) -> None:
-        """Hand a payload to the bridge and, if it reports deliveries, wait for that.
+    def _error(self, key: str) -> HomeAssistantError:
+        return HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key=key,
+            translation_placeholders={"bridge": self.name},
+        )
 
-        A newer payload under the same key replaces this one on the bridge, so one
-        report settles every send that is waiting on the key.
+    async def _async_send(self, key: int, payload: bytes) -> bool:
+        """Hand a payload to the bridge and wait for its report that it went out.
+
+        Returns whether there was a report. Raises if the bridge dropped the payload.
         """
-        pending = None
+        self._seq = self._seq % _MAX_SEQ + 1
+        seq = self._seq
+        result: asyncio.Future[bool] | None = None
         if self._reports_sent:
-            pending = self._pending.get(key)
-            if pending is None:
-                pending = self._pending[key] = self._hass.loop.create_future()
-        await self._async_call_send(key, payload)
-        if pending is None:
-            return
+            result = self._hass.loop.create_future()
+            self._pending.setdefault(key, []).append((seq, result))
         try:
-            async with asyncio.timeout(SENT_TIMEOUT):
-                sent = await asyncio.shield(pending)
-        except TimeoutError:
-            # No report: carry on as with firmware that sends none, until one arrives
-            if self._pending.get(key) is pending:
-                del self._pending[key]
-            self._reports_sent = False
-            return
-        if not sent:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN,
-                translation_key="bridge_queue_full",
-                translation_placeholders={"bridge": self.name},
+            await self._async_call(
+                self._service, {"key": key, "data": payload.hex(), "seq": seq}
             )
+            if result is None:
+                return False
+            try:
+                async with asyncio.timeout(SENT_TIMEOUT):
+                    sent = await result
+            except TimeoutError:
+                # No report: carry on without waiting for them, until one arrives
+                _LOGGER.debug(
+                    "%s didn't report payload %s (key %s) within %s seconds",
+                    self.name,
+                    seq,
+                    key,
+                    SENT_TIMEOUT,
+                )
+                self._reports_sent = False
+                return False
+        finally:
+            if result is not None:
+                self._forget(key, result)
+        if not sent:
+            raise self._error("bridge_dropped")
+        return True
 
-    async def _async_call_send(self, key: int, payload: bytes) -> None:
+    def _forget(self, key: int, result: asyncio.Future[bool]) -> None:
+        waiting = [item for item in self._pending.get(key, []) if item[1] is not result]
+        if waiting:
+            self._pending[key] = waiting
+        else:
+            self._pending.pop(key, None)
+
+    async def _async_call(self, service: str, data: dict[str, Any]) -> None:
+        """Call one of the device's actions, with errors that name the bridge."""
         try:
             await self._hass.services.async_call(
-                ESPHOME_DOMAIN,
-                self._service,
-                {"key": key, "data": payload.hex()},
-                blocking=True,
+                ESPHOME_DOMAIN, service, data, blocking=True
             )
-        except ServiceNotFound as err:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN,
-                translation_key="bridge_unavailable",
-                translation_placeholders={"bridge": self.name},
-            ) from err
+        except vol.Invalid as err:
+            # The action takes other arguments: the device runs another version
+            _LOGGER.debug("%s refused the arguments of %s: %s", self.name, service, err)
+            raise self._error("bridge_outdated") from err
+        except HomeAssistantError as err:
+            # ServiceNotFound for a device that was removed, the ESPHome
+            # integration's own error for one that is offline
+            if not isinstance(err, ServiceNotFound):
+                _LOGGER.debug("%s could not be called: %s", service, err)
+            raise self._error("bridge_unavailable") from err

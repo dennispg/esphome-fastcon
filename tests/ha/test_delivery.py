@@ -5,30 +5,33 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+import voluptuous as vol
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.fastcon import bridge as bridge_module
-from custom_components.fastcon.const import SENT_EVENT
 
-from .conftest import light_subentry, setup_mesh
+from .conftest import (
+    SEND_RAW,
+    FakeEsphomeDevice,
+    fire_sent,
+    group_subentry,
+    light_subentry,
+    setup_mesh,
+)
 
 LAMP = "light.lamp"
-# The ESPHome device's own name; its actions are named fastcon_bridge_...
-DEVICE = "fastcon-bridge"
+ROOM = "light.room"
+GROUP_KEY = 0x10000
+GROUP_ON_KEY = 0x30000
+EFFECTS = [{"name": "Fade", "mode": "fade", "speed": 50, "steps": [2, 4]}]
 
 
-def report(hass: HomeAssistant, key: int, result: str = "sent", device: str = DEVICE):
-    hass.bus.async_fire(
-        SENT_EVENT, {"device": device, "key": str(key), "result": result}
-    )
-
-
-def start_turn_on(hass: HomeAssistant, **data):
+def start_call(hass: HomeAssistant, service: str, entity_id: str = LAMP, **data):
     # Not one of Home Assistant's tracked tasks, which block_till_done would wait for
     return hass.loop.create_task(
         hass.services.async_call(
-            "light", "turn_on", {"entity_id": LAMP, **data}, blocking=True
+            "light", service, {"entity_id": entity_id, **data}, blocking=True
         )
     )
 
@@ -39,78 +42,226 @@ async def settle(hass: HomeAssistant) -> None:
         await asyncio.sleep(0)
 
 
-async def start_reporting(hass: HomeAssistant) -> None:
-    """A first report tells the integration that this bridge sends them."""
-    report(hass, 99)
-    await hass.async_block_till_done()
+def seq(bridge, index: int = -1) -> int:
+    """The number the integration gave one of the payloads it sent."""
+    return bridge.calls[index].data["seq"]
 
 
-async def test_without_reports_the_state_shows_at_once(
-    hass: HomeAssistant, bridge
-) -> None:
+async def test_each_payload_gets_its_own_number(hass: HomeAssistant, bridge) -> None:
     await setup_mesh(hass, light_subentry(1))
-    await hass.services.async_call(
-        "light", "turn_on", {"entity_id": LAMP}, blocking=True
-    )
-    assert hass.states.get(LAMP).state == "on"
+    for _ in range(3):
+        await hass.services.async_call(
+            "light", "turn_on", {"entity_id": LAMP}, blocking=True
+        )
+    numbers = [call.data["seq"] for call in bridge.calls]
+    assert len(set(numbers)) == 3
+    assert numbers == sorted(numbers)
 
 
 async def test_state_waits_for_the_report(hass: HomeAssistant, bridge) -> None:
+    bridge.reports = None
     await setup_mesh(hass, light_subentry(1))
-    await start_reporting(hass)
 
-    task = start_turn_on(hass)
+    task = start_call(hass, "turn_on")
     await settle(hass)
     assert len(bridge.calls) == 1
     assert not task.done()
     assert hass.states.get(LAMP).state != "on"
 
-    report(hass, 1)
+    fire_sent(hass, 1, seq(bridge))
     await task
     assert hass.states.get(LAMP).state == "on"
 
 
-async def test_another_devices_report_is_ignored(hass: HomeAssistant, bridge) -> None:
+async def test_other_reports_are_ignored(hass: HomeAssistant, bridge) -> None:
+    bridge.reports = None
     await setup_mesh(hass, light_subentry(1))
-    await start_reporting(hass)
 
-    task = start_turn_on(hass)
+    task = start_call(hass, "turn_on")
     await settle(hass)
-    report(hass, 1, device="some-other-bridge")
-    report(hass, 2)
+    # Another device's, another key's, and an earlier payload's under this key
+    fire_sent(hass, 1, seq(bridge), name="some_other_bridge")
+    fire_sent(hass, 2, seq(bridge))
+    fire_sent(hass, 1, seq(bridge) - 1)
     await settle(hass)
     assert not task.done()
 
-    report(hass, 1)
+    fire_sent(hass, 1, seq(bridge))
     await task
 
 
 async def test_dropped_payload_is_an_error(hass: HomeAssistant, bridge) -> None:
+    bridge.reports = "dropped"
     await setup_mesh(hass, light_subentry(1))
-    await start_reporting(hass)
 
-    task = start_turn_on(hass)
+    with pytest.raises(HomeAssistantError) as raised:
+        await hass.services.async_call(
+            "light",
+            "turn_on",
+            {"entity_id": LAMP, "rgb_color": (255, 0, 0), "brightness": 10},
+            blocking=True,
+        )
+    assert raised.value.translation_key == "bridge_dropped"
+    state = hass.states.get(LAMP)
+    assert state.state == "off"
+    # Nothing of the command that failed shows
+    assert state.attributes.get("rgb_color") is None
+
+
+async def test_a_report_settles_only_its_own_payload(
+    hass: HomeAssistant, bridge
+) -> None:
+    """The first payload is on the air while the second waits in the queue."""
+    bridge.reports = None
+    await setup_mesh(hass, light_subentry(1))
+
+    red = start_call(hass, "turn_on", rgb_color=(255, 0, 0))
     await settle(hass)
-    report(hass, 1, result="dropped")
+    blue = start_call(hass, "turn_on", rgb_color=(0, 0, 255))
+    await settle(hass)
+    assert len(bridge.calls) == 2
+
+    fire_sent(hass, 1, seq(bridge, 0))
+    await red
+    assert not blue.done()
+    assert hass.states.get(LAMP).attributes["rgb_color"] == (255, 0, 0)
+
+    # The second one is dropped: the light keeps showing the first
+    fire_sent(hass, 1, seq(bridge, 1), "dropped")
     with pytest.raises(HomeAssistantError):
-        await task
-    assert hass.states.get(LAMP).state != "on"
+        await blue
+    assert hass.states.get(LAMP).attributes["rgb_color"] == (255, 0, 0)
+
+
+async def test_a_replaced_payload_shares_its_replacements_result(
+    hass: HomeAssistant, bridge
+) -> None:
+    """The second payload replaced the first in the queue: one report for both."""
+    bridge.reports = None
+    await setup_mesh(hass, light_subentry(1))
+
+    red = start_call(hass, "turn_on", rgb_color=(255, 0, 0))
+    await settle(hass)
+    blue = start_call(hass, "turn_on", rgb_color=(0, 0, 255))
+    await settle(hass)
+
+    fire_sent(hass, 1, seq(bridge, 1))
+    await red
+    await blue
+    assert hass.states.get(LAMP).attributes["rgb_color"] == (0, 0, 255)
 
 
 async def test_missing_report_stops_the_waiting(
     hass: HomeAssistant, bridge, monkeypatch
 ) -> None:
+    bridge.reports = None
     monkeypatch.setattr(bridge_module, "SENT_TIMEOUT", 0.01)
     await setup_mesh(hass, light_subentry(1))
-    await start_reporting(hass)
 
     # No report arrives: the command counts as sent after the timeout
-    await start_turn_on(hass)
+    await start_call(hass, "turn_on")
     assert hass.states.get(LAMP).state == "on"
 
-    # And later sends don't wait, as with firmware that reports nothing
+    # Later sends don't wait
     monkeypatch.setattr(bridge_module, "SENT_TIMEOUT", 60)
     await hass.services.async_call(
         "light", "turn_off", {"entity_id": LAMP}, blocking=True
     )
+    assert hass.states.get(LAMP).state == "off"
+
+    # Until a report arrives again
+    fire_sent(hass, 1, seq(bridge))
+    await hass.async_block_till_done()
+    task = start_call(hass, "turn_on")
+    await settle(hass)
+    assert not task.done()
+    fire_sent(hass, 1, seq(bridge))
+    await task
+
+
+async def test_an_effect_waits_for_the_on_before_it(
+    hass: HomeAssistant, bridge
+) -> None:
+    """Queued first, the effect could take the slot of an older group command."""
+    bridge.reports = None
+    await setup_mesh(hass, group_subentry(2, effects=EFFECTS))
+
+    task = start_call(hass, "turn_on", ROOM, effect="Fade")
+    await settle(hass)
+    assert [call.data["key"] for call in bridge.calls] == [GROUP_ON_KEY + 2]
+
+    fire_sent(hass, GROUP_ON_KEY + 2, seq(bridge))
+    await settle(hass)
+    assert [call.data["key"] for call in bridge.calls][1:] == [GROUP_KEY + 2]
+    fire_sent(hass, GROUP_KEY + 2, seq(bridge))
+    await task
+    assert hass.states.get(ROOM).attributes["effect"] == "Fade"
+
+
+async def test_without_reports_an_effect_gives_the_on_a_moment(
+    hass: HomeAssistant, bridge, monkeypatch
+) -> None:
+    bridge.reports = None
+    monkeypatch.setattr(bridge_module, "SENT_TIMEOUT", 0.01)
+    monkeypatch.setattr(bridge_module, "SCENE_DELAY", 0.05)
+    await setup_mesh(hass, group_subentry(2, effects=EFFECTS))
+
+    task = start_call(hass, "turn_on", ROOM, effect="Fade")
+    await asyncio.sleep(0.03)
+    assert len(bridge.calls) == 1
+    await task
+    assert len(bridge.calls) == 2
+
+
+async def test_an_offline_bridge_is_named_in_the_error(hass: HomeAssistant) -> None:
+    async def fail(call) -> None:
+        # What the ESPHome integration raises for a device that isn't connected
+        raise HomeAssistantError(
+            translation_domain="esphome", translation_key="action_call_failed"
+        )
+
+    hass.services.async_register("esphome", SEND_RAW, fail)
+    await setup_mesh(hass, light_subentry(1))
+
+    with pytest.raises(HomeAssistantError) as raised:
+        await hass.services.async_call(
+            "light", "turn_on", {"entity_id": LAMP}, blocking=True
+        )
+    assert raised.value.translation_domain == "fastcon"
+    assert raised.value.translation_key == "bridge_unavailable"
+    assert hass.states.get(LAMP).state == "off"
+
+
+async def test_a_bridge_with_older_firmware_is_told_apart(hass: HomeAssistant) -> None:
+    async def send_raw(call) -> None:
+        pass
+
+    # Before payloads were numbered, the action took two arguments
+    hass.services.async_register(
+        "esphome",
+        SEND_RAW,
+        send_raw,
+        vol.Schema({vol.Required("key"): int, vol.Required("data"): str}),
+    )
+    await setup_mesh(hass, light_subentry(1))
+
+    with pytest.raises(HomeAssistantError) as raised:
+        await hass.services.async_call(
+            "light", "turn_on", {"entity_id": LAMP}, blocking=True
+        )
+    assert raised.value.translation_key == "bridge_outdated"
+
+
+async def test_lights_follow_the_device_connecting(hass: HomeAssistant, bridge) -> None:
+    """Home Assistant keeps an ESPHome device's actions while it is offline."""
+    device = FakeEsphomeDevice(hass)
+    await setup_mesh(hass, light_subentry(1))
+    assert hass.states.get(LAMP).state == "off"
+
+    device.set_connected(False)
+    await hass.async_block_till_done()
+    assert hass.states.get(LAMP).state == "unavailable"
+
+    device.set_connected(True)
+    await hass.async_block_till_done()
     assert hass.states.get(LAMP).state == "off"

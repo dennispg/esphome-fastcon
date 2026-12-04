@@ -8,7 +8,6 @@ from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
 
-from custom_components.fastcon import pairing
 from custom_components.fastcon.const import (
     CONF_KIND,
     CONF_LIGHT_ID,
@@ -28,7 +27,14 @@ from custom_components.fastcon.protocol import (
     single_control,
 )
 
-from .conftest import BRIDGE, MESH_KEY, light_subentry, setup_mesh
+from .conftest import (
+    BRIDGE,
+    MESH_KEY,
+    SEND_RAW_SCHEMA,
+    fire_sent,
+    light_subentry,
+    setup_mesh,
+)
 
 # Two packets captured off the air, quoted in the tofuweasel fork of this repository
 # (the manufacturer data after the company id). The first is from a bulb in pairing
@@ -168,14 +174,20 @@ class FakeBulbs:
         self.silent: set[bytes] = set()
         # Bulbs in some other mesh, which answer scans too: device id -> their key
         self.foreign: dict[bytes, bytes] = {}
+        # Bulbs of this mesh that Home Assistant doesn't know: device id -> light id
+        self.strangers: dict[bytes, int] = {}
+        # The name the listening device reports
+        self.device = BRIDGE.replace("_", "-")
         self.listened: list[int] = []
         self.scans = 0
         self.keys: set[int] = set()
+        # Everything that was sent: (queue key, payload)
+        self.payloads: list[tuple[int, bytes]] = []
         hass.services.async_register(
             "esphome",
             f"{BRIDGE}_fastcon_send_raw",
             self._send_raw,
-            vol.Schema({vol.Required("key"): int, vol.Required("data"): str}),
+            SEND_RAW_SCHEMA,
         )
         hass.services.async_register(
             "esphome",
@@ -190,12 +202,20 @@ class FakeBulbs:
     def hear(self, mac: str, frame: bytes) -> None:
         self.hass.bus.async_fire(
             "esphome.fastcon_advertisement",
-            {"device_id": "abc", "mac": mac, "rssi": "-60", "data": frame.hex()},
+            {
+                "device_id": "abc",
+                "device": self.device,
+                "mac": mac,
+                "rssi": "-60",
+                "data": frame.hex(),
+            },
         )
 
     async def _send_raw(self, call: ServiceCall) -> None:
+        fire_sent(self.hass, call.data["key"], call.data["seq"])
         self.keys.add(call.data["key"])
         payload = bytes.fromhex(call.data["data"])
+        self.payloads.append((call.data["key"], payload))
         command = decode_command(DEFAULT_ENCRYPT_KEY, payload)
         if command is None:
             # A scan: every bulb answers, the ones in a mesh too
@@ -208,6 +228,9 @@ class FakeBulbs:
                     )
             for device_id, key in self.foreign.items():
                 self.hear("CC:00:00:00:00:01", identity_frame(device_id, key=key))
+            # Bulbs in a mesh also say who they are from time to time
+            for light_id in self.strangers.values():
+                self.hear("DD:00:00:00:00:01", heartbeat_frame(KEY, light_id))
             return
         assert command.command_type == 2
         device_id = command.inner[:6]
@@ -216,12 +239,6 @@ class FakeBulbs:
         self.given[device_id] = (light_id, key)
         if device_id not in self.silent:
             self.hear("AA:00:00:00:00:FF", heartbeat_frame(key, light_id))
-
-
-@pytest.fixture
-def fast_pairing(monkeypatch):
-    monkeypatch.setattr(pairing, "DURATION", 0.3)
-    monkeypatch.setattr(pairing, "INTERVAL", 0.01)
 
 
 ONE = bytes.fromhex("0102030405a1")
@@ -258,7 +275,7 @@ async def test_pairing_finds_keys_and_adds_bulbs(
     assert result["description_placeholders"] == {
         "found": "2",
         "confirmed": "2",
-        "other_mesh": "0",
+        "other_mesh_note": "",
     }
     assert bulbs.listened == [1]
     assert bulbs.scans > 0
@@ -337,12 +354,10 @@ async def test_bulbs_in_a_mesh_are_left_alone(
     result = await run_pairing(hass, entry)
     # FakeBulbs fails the test if anything but the reset bulb is given a key
     assert bulbs.given == {ONE: (1, KEY)}
-    assert result["description_placeholders"] == {
-        "found": "1",
-        "confirmed": "1",
-        # This mesh's own bulb isn't counted as somebody else's
-        "other_mesh": "1",
-    }
+    placeholders = result["description_placeholders"]
+    assert (placeholders["found"], placeholders["confirmed"]) == ("1", "1")
+    # This mesh's own bulb isn't counted as somebody else's
+    assert placeholders["other_mesh_note"].strip().startswith("One other bulb ")
 
 
 async def test_only_bulbs_of_other_meshes_around(

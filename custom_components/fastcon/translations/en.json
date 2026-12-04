@@ -60,6 +60,10 @@
           "bridge": "The ESPHome device that sends the commands.",
           "mesh_key": "8 hex characters, for example 1a2b3c4d."
         }
+      },
+      "confirm": {
+        "title": "Not everything can be added",
+        "description": "{lights} lights and {groups} groups will be added.{skipped}"
       }
     },
     "error": {
@@ -70,7 +74,12 @@
       "describe_unsupported": "This bridge can't report its lights. Update the fastcon component on it and flash it again.",
       "describe_timeout": "The bridge didn't answer. Check that the ESPHome device is online.",
       "bridge_without_key": "This bridge didn't report a mesh key. Enter the key from its YAML here, or update the fastcon component on it and flash it again.",
-      "bridge_declares_nothing": "This bridge's ESPHome configuration declares no lights or groups."
+      "bridge_declares_nothing": "This bridge's ESPHome configuration declares no lights or groups.",
+      "export_twice": "Give the text or the file, not both.",
+      "describe_incomplete": "Part of the bridge's answer got lost, twice. Try again.",
+      "bridge_outdated": "This bridge runs an older fastcon component. Update it and flash the device again.",
+      "bridge_unavailable": "The bridge could not be reached. Check that the ESPHome device is online.",
+      "mesh_key_in_use": "Another FastCon mesh in Home Assistant already uses this key."
     },
     "abort": {
       "already_configured": "This mesh is already set up.",
@@ -84,13 +93,14 @@
         "title": "FastCon mesh",
         "menu_options": {
           "pair": "Pair new bulbs",
+          "replace": "Replace a light's bulb",
           "import": "Import lights from the bridge",
           "app_export": "Import lights from the brMesh app"
         }
       },
       "app_export": {
         "title": "Import from the brMesh app",
-        "description": "Give the brMesh app's Share QR code text or its backup file. The lights and groups in it that are not in Home Assistant yet are offered next.",
+        "description": "Give the brMesh app's Share QR code text or its backup file. The lights and groups in it that are new, or that differ from what Home Assistant has, are offered next.",
         "data": {
           "export_text": "QR code text, or the backup file's contents",
           "export_file": "Or upload the backup file"
@@ -102,47 +112,80 @@
       },
       "app_export_pick": {
         "title": "Import from the brMesh app",
-        "description": "These lights and groups are in the export and are not in Home Assistant yet. Each light gets the bulb type the app recorded; change it from the light's menu if it is wrong.{skipped}",
+        "description": "Each new light gets the name, light ID and bulb type the app recorded. A light or group that Home Assistant has already, and that the export describes differently, is only changed if you pick it.{notes}",
         "data": {
-          "import": "Add"
+          "import": "Add",
+          "update": "Change to what the export says"
+        },
+        "data_description": {
+          "update": "Each line says what would change. What you leave out stays as it is in Home Assistant."
         }
       },
       "pair": {
         "title": "Pair new bulbs",
-        "description": "This looks for bulbs that have been reset for {seconds} seconds, and gives each one it finds the next free light ID and this mesh's key. Bulbs that are in a mesh are left alone.\n\nReset the bulbs first, the way their manual describes (usually by switching them off and on several times, until they blink), and leave them on. Any reset FastCon bulb within range is taken, so do this when only your own are.\n\nPairing from Home Assistant is experimental. The brMesh app won't know about bulbs paired here."
+        "description": "This looks for bulbs that have been reset for {seconds} seconds, and gives each one it finds a free light ID and this mesh's key. Bulbs that are in a mesh are left alone.\n\nReset the bulbs first, the way their manual describes (usually by switching them off and on several times, until they blink), and leave them on. Any reset FastCon bulb within range is taken, so do this when only your own are.\n\nLeave this window open until the search is over. A bulb that was given its light ID keeps it, also if you close the window or don't add the bulb as a light.\n\nPairing from Home Assistant is experimental. The brMesh app won't know about bulbs paired here."
       },
       "found": {
         "title": "Bulbs found",
-        "description": "{found} found, {confirmed} of them answered with this mesh's key. A bulb that didn't answer may still have been paired; you can add it and try it.\n\n{other_mesh} other bulbs answered that belong to another mesh. They were left alone; reset a bulb to pair it here.\n\nThe ones you pick are added as lights, with the bulb type each one reported. Name them, or change the type, from each light's menu.",
+        "description": "{found} bulbs were paired, and {confirmed} of them answered with this mesh's key. A bulb that didn't answer may still have been paired; you can add it and try it.{other_mesh_note}\n\nThe ones you pick are added as lights, with the bulb type each one reported. Name them, or change the type, from each light's menu.\n\nA bulb you leave out stays paired and keeps its light ID, which won't be given to another bulb. To use it later, add a light with that ID by hand.",
         "data": {
           "bulbs": "Add"
         }
       },
       "import": {
         "title": "Import from {bridge}",
-        "description": "These lights and groups are declared in the ESPHome configuration of {bridge} and are not in Home Assistant yet. Afterwards, remove them from that configuration and flash the device again, so each bulb is controlled from one place.",
+        "description": "These are the lights and groups declared in the ESPHome configuration of {bridge}. A light or group that Home Assistant has already, and that the configuration describes differently, is only changed if you pick it. Afterwards, remove the lights from that configuration and flash the device again, so each bulb is controlled from one place.{notes}",
         "data": {
-          "import": "Add"
+          "import": "Add",
+          "update": "Change to what the bridge says"
+        },
+        "data_description": {
+          "update": "Each line says what would change. What you leave out stays as it is in Home Assistant."
+        }
+      },
+      "replace": {
+        "title": "Replace a light's bulb",
+        "description": "For a bulb that was swapped for a new one, or that was reset. The new bulb is given the light's ID and this mesh's key, so the light keeps its entity, its history, its automations and its groups.\n\nTake the old bulb out, or reset it: two bulbs with one light ID answer as one. Then reset the new bulb, the way its manual describes, and leave it on. It has to be the only reset bulb within range.\n\nThe search takes up to {seconds} seconds. Replacing from Home Assistant is experimental, and the brMesh app won't know about it.",
+        "data": {
+          "light": "Light"
+        },
+        "data_description": {
+          "light": "The light whose bulb is being replaced."
         }
       }
     },
     "progress": {
-      "search": "Looking for bulbs for {seconds} seconds..."
+      "search": "Looking for bulbs for {seconds} seconds...",
+      "replace_search": "Looking for the new bulb..."
     },
     "error": {
       "invalid_export": "This can't be used: {export_error}. It has to be the brMesh app's QR code text or backup file.",
       "no_export": "Paste the QR code's text or the backup file's contents, or upload the file.",
-      "export_other_mesh": "This export is for a mesh with a different key, so its bulbs can't be controlled from this one. Add it as its own mesh."
+      "export_other_mesh": "This export is for a mesh with a different key, so its bulbs can't be controlled from this one. If the app gave your mesh a new key, change the key with Reconfigure on this mesh's menu. If it is another mesh, add it as its own.",
+      "export_twice": "Give the text or the file, not both."
     },
     "abort": {
-      "nothing_in_export": "The export holds no lights or groups that aren't in Home Assistant already.",
+      "nothing_in_export": "The export holds no lights or groups that are new or differ from what Home Assistant has.",
       "listen_unsupported": "{bridge} can't listen for bulbs. Add `esp32_ble_tracker` to its ESPHome configuration (see the README's Radio Bridge section) and flash it again.",
-      "search_failed": "The search stopped because {bridge} couldn't be reached. Check that the ESPHome device is online.",
+      "search_failed": "The search stopped because {bridge} couldn't be reached. Check that the ESPHome device is online. Bulbs that were given a light ID before that keep it.",
       "no_bulbs_found": "No bulbs in pairing mode were found. Check that they were reset and are on, and that they are near the bridge.",
       "only_other_meshes": "No bulbs in pairing mode were found. {other_mesh} bulbs answered that belong to another mesh, and were left alone. If they are yours, reset them and try again.",
       "describe_unsupported": "{bridge} doesn't offer its configuration. Update the fastcon component on it and flash it again.",
       "describe_timeout": "{bridge} didn't answer. Check that the ESPHome device is online.",
-      "nothing_to_import": "{bridge} declares no lights or groups that aren't in Home Assistant already."
+      "nothing_to_import": "{bridge} declares no lights or groups that are new or differ from what Home Assistant has.",
+      "already_configured": "Home Assistant already has a light or group with that ID in this mesh.",
+      "not_loaded": "This mesh isn't loaded. Enable or reload it first.",
+      "no_lights": "This mesh has no lights yet.",
+      "search_dropped": "The search stopped because {bridge} couldn't send: its queue was full or its radio refused. Try again in a moment. Bulbs that were given a light ID before that keep it.",
+      "describe_incomplete": "Part of the answer of {bridge} got lost, twice. Try again.",
+      "bridge_outdated": "{bridge} runs an older fastcon component. Update it and flash the device again.",
+      "bridge_unavailable": "{bridge} could not be reached. Check that the ESPHome device is online.",
+      "bridge_other_mesh": "{bridge} holds a different mesh key in its ESPHome configuration, so its lights can't be controlled from this mesh. If that key is the right one, change this mesh's key with Reconfigure. If it is another mesh, add it as its own.",
+      "replaced": "The new bulb is now {light} (light {light_id}) and answered with this mesh's key.{group_note}",
+      "replaced_unconfirmed": "A reset bulb was given the ID of {light} (light {light_id}) but didn't answer. It may still have been paired: try the light. If it doesn't react, reset the bulb and try again.{group_note}",
+      "replace_old_bulb_heard": "A bulb of this mesh still answers as light {light_id}, so nothing was changed. Take the old bulb of {light} out or reset it, then try again.",
+      "replace_several_bulbs": "{found} reset bulbs answered, and it can't be told which one is meant for {light}. Nothing was changed. Leave only the new bulb on and try again.",
+      "replace_too_late": "A reset bulb answered too late to be given the ID of {light}. Try again."
     }
   },
   "config_subentries": {
@@ -221,14 +264,15 @@
           "data_description": {
             "group_id": "0 is every bulb, with no setup. Otherwise pick 1 to 192; the app keeps the higher numbers for itself.",
             "kind": "Which LEDs the group's bulbs have.",
-            "members": "The lights that follow this group in Home Assistant. After changing them, press the group's \"Assign members\" button.",
+            "members": "The lights that follow this group in Home Assistant. A bulb you take out is told to leave the group. After adding bulbs, press the group's \"Assign members\" button.",
             "effects": "The bulbs' own flash and fade effects. Each has a name, a mode (flash or fade), a speed from 1 to 100, and 1 to 9 steps out of: off, red, green, blue, yellow, cyan, magenta, white, warm_white, cold_white."
           }
         }
       },
       "error": {
         "group_id_taken": "Another group in this mesh already uses this ID.",
-        "invalid_effects": "The effects can't be used: {effects_error}."
+        "invalid_effects": "The effects can't be used: {effects_error}.",
+        "member_in_other_group": "A bulb obeys one numbered group. Already in another: {members_error}. Take them out of that group first, or use group 0."
       },
       "abort": {
         "reconfigure_successful": "The group was updated."
@@ -263,11 +307,17 @@
     "unknown_effect": {
       "message": "This group has no effect called {effect}."
     },
-    "bridge_queue_full": {
-      "message": "The radio bridge {bridge} has too many commands waiting and dropped this one. Try again in a moment."
-    },
     "bridge_unavailable": {
       "message": "The radio bridge {bridge} is not available. Check that the ESPHome device is online."
+    },
+    "bridge_dropped": {
+      "message": "The radio bridge {bridge} could not send this command and dropped it: its queue was full or its radio refused. Try again in a moment."
+    },
+    "bridge_outdated": {
+      "message": "The radio bridge {bridge} runs an older fastcon component. Update it and flash the device again."
+    },
+    "describe_incomplete": {
+      "message": "Part of the answer of {bridge} got lost, twice. Try again."
     }
   }
 }

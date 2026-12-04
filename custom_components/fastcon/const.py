@@ -5,6 +5,9 @@ DOMAIN = "fastcon"
 # Config entry data
 CONF_BRIDGE = "bridge"
 CONF_MESH_KEY = "mesh_key"
+# Config entry options: light ids of bulbs that were paired from here and not added
+# as lights. The bulbs keep them, so they aren't given out again.
+CONF_RESERVED_LIGHT_IDS = "reserved_light_ids"
 
 # Light subentry data
 SUBENTRY_LIGHT = "light"
@@ -62,9 +65,11 @@ ESPHOME_DOMAIN = "esphome"
 SEND_RAW_SUFFIX = "_fastcon_send_raw"
 DESCRIBE_SUFFIX = "_fastcon_describe"
 LISTEN_SUFFIX = "_fastcon_listen"
-# What a listening device hears: mac, rssi and the manufacturer data as hex
+# What a listening device hears: its own name, and the advertisement's mac, rssi and
+# manufacturer data as hex
 ADVERTISEMENT_EVENT = "esphome.fastcon_advertisement"
 # How a device answers fastcon_describe: one event per light, group and effect
 CONFIG_EVENT = "esphome.fastcon_config"
-# Fired for each fastcon_send_raw payload once it has gone out, or was dropped
+# Fired for each fastcon_send_raw payload once it has gone out, or was dropped, with
+# the number the payload was sent with
 SENT_EVENT = "esphome.fastcon_sent"

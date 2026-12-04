@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import logging
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -36,6 +37,8 @@ from .const import (
     KIND_RGB_CCT,
     NON_LIGHT_DEVICE_TYPES,
 )
+
+_LOGGER = logging.getLogger(__name__)
 
 _AES_KEY = b"brgdbrgdbrgdbrgd"
 _AES_IV = b"0392039203920300"
@@ -63,7 +66,30 @@ class AppExport:
 
 
 def parse_export(text: str) -> AppExport:
-    """Read any of the supported exports."""
+    """Read any of the supported exports. Raises ExportError if it can't be read.
+
+    Slow for a large text that isn't an export, so not for the event loop.
+    """
+    try:
+        export = _parse_export(text)
+    except ExportError as err:
+        _LOGGER.debug("The export can't be used: %s", err)
+        raise
+    except (ArithmeticError, LookupError, RecursionError, TypeError, ValueError) as err:
+        # Something in it has another shape than the app writes
+        _LOGGER.debug("The export can't be read", exc_info=True)
+        raise ExportError("its contents are not what the app writes") from err
+    _LOGGER.debug(
+        "The export holds %d lights and %d groups, %s a mesh key; left out: %s",
+        len(export.described.lights),
+        len(export.described.groups),
+        "with" if export.mesh_key else "without",
+        export.skipped or "nothing",
+    )
+    return export
+
+
+def _parse_export(text: str) -> AppExport:
     text = text.lstrip("﻿").strip()
     if not text:
         raise ExportError("it is empty")
@@ -117,8 +143,16 @@ def _mesh_key(value: Any) -> str | None:
 def _number(value: Any) -> int | None:
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (OverflowError, TypeError, ValueError):
+        # Not a number, or one that isn't whole (JSON allows Infinity)
         return None
+
+
+def _dicts(value: Any) -> list[dict[str, Any]]:
+    """The entries of one of the backup's lists. Anything else holds none."""
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
 
 
 def _add_light(
@@ -155,8 +189,10 @@ def _add_light(
 
 def _from_backup(data: dict[str, Any]) -> AppExport:
     export = AppExport(mesh_key=_mesh_key(data.get("Ctrlkey")))
+    # The app's exports don't hold the effects, which are the bridge's or made here
+    export.described.has_effects = False
 
-    devices = [device for device in data.get("BleDv") or [] if isinstance(device, dict)]
+    devices = _dicts(data.get("BleDv"))
     # In the order the app shows them
     devices.sort(
         key=lambda device: (
@@ -179,9 +215,7 @@ def _from_backup(data: dict[str, Any]) -> AppExport:
         data[CONF_LIGHT_ID]: data[CONF_KIND] for _, data in export.described.lights
     }
     seen: set[int] = set()
-    for group in data.get("Group") or []:
-        if not isinstance(group, dict):
-            continue
+    for group in _dicts(data.get("Group")):
         group_id = _number(group.get("groupId"))
         name = str(group.get("groupName") or "").strip()
         if group_id is None or not 0 <= group_id <= 255 or group_id in seen:
@@ -214,9 +248,7 @@ def _from_backup(data: dict[str, Any]) -> AppExport:
         )
 
     # The app keeps a second mesh, with its own key, for lamps with a radar sensor
-    radar = [
-        device for device in data.get("Radar_Dv") or [] if isinstance(device, dict)
-    ]
+    radar = _dicts(data.get("Radar_Dv"))
     if radar:
         export.skipped.append(
             f"{len(radar)} radar lights: they are in a separate mesh with its own key"
@@ -250,7 +282,8 @@ def _from_share(text: str) -> AppExport:
 
 def _from_settings(text: str) -> AppExport:
     # Only one value is wanted, so the XML isn't parsed as such
-    match = re.search(r'name="ctrlKey"[^>]*>\s*([0-9a-fA-F]{8})\s*<', text)
+    # Bounded, so text that only looks like it doesn't take long to give up on
+    match = re.search(r'name="ctrlKey"[^<>]{0,200}>\s{0,200}([0-9a-fA-F]{8})\s*<', text)
     if match is None:
         raise ExportError("it holds no mesh key")
     return AppExport(mesh_key=match.group(1).lower())

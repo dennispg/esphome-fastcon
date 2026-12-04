@@ -30,7 +30,14 @@ from custom_components.fastcon.const import (
 )
 from custom_components.fastcon.export import ExportError, parse_export
 
-from .conftest import BRIDGE, MESH_KEY, light_subentry, setup_mesh, start_setup
+from .conftest import (
+    BRIDGE,
+    MESH_KEY,
+    group_subentry,
+    light_subentry,
+    setup_mesh,
+    start_setup,
+)
 
 # The file selector hands the flow an upload's id
 UPLOAD_ID = "0123456789abcdef0123456789abcdef"
@@ -173,6 +180,16 @@ async def test_setup_from_an_export_adds_its_lights_and_groups(
         flow_id,
         {CONF_BRIDGE: BRIDGE, "export_text": encrypt(json.dumps(BACKUP))},
     )
+    # What the export holds that can't be added is shown before anything is made
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "confirm"
+    placeholders = result["description_placeholders"]
+    assert (placeholders["lights"], placeholders["groups"]) == ("4", "2")
+    assert "Plug: not a light" in placeholders["skipped"]
+    assert "Far: light ID 300 is above 255" in placeholders["skipped"]
+    assert hass.config_entries.async_entries("fastcon") == []
+
+    result = await hass.config_entries.flow.async_configure(flow_id, {})
     await hass.async_block_till_done()
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
@@ -210,6 +227,8 @@ async def test_setup_from_an_uploaded_export(
         result = await hass.config_entries.flow.async_configure(
             flow_id, {CONF_BRIDGE: BRIDGE, "export_file": UPLOAD_ID}
         )
+    assert result["step_id"] == "confirm"
+    result = await hass.config_entries.flow.async_configure(flow_id, {})
     await hass.async_block_till_done()
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
@@ -284,10 +303,13 @@ async def test_adding_from_an_export_to_a_mesh(hass: HomeAssistant, bridge) -> N
         flow_id, {"export_text": encrypt(json.dumps(BACKUP))}
     )
     assert result["step_id"] == "app_export_pick"
-    assert "Plug: not a light" in result["description_placeholders"]["skipped"]
-    # Light 1 is there already
-    (field,) = result["data_schema"].schema
-    assert field.default() == ["2", "3", "5", "group_1", "group_2"]
+    assert "Plug: not a light" in result["description_placeholders"]["notes"]
+    # Light 1 is there already, under another name
+    add, update = result["data_schema"].schema
+    assert add.default() == ["2", "3", "5", "group_1", "group_2"]
+    assert update.default() == []
+    (option,) = result["data_schema"].schema[update].config["options"]
+    assert option == {"value": "1", "label": 'Lamp (light 1): name "Sofa"'}
 
     result = await hass.config_entries.options.async_configure(
         flow_id, {"import": ["2", "group_1"]}
@@ -330,3 +352,84 @@ async def test_the_form_needs_an_export(hass: HomeAssistant, bridge) -> None:
     flow_id = await start_app_export(hass, entry)
     result = await hass.config_entries.options.async_configure(flow_id, {})
     assert result["errors"] == {"base": "no_export"}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # JSON that Python reads and the app would never write
+        '{"Ctrlkey": "12345678", "BleDv": [{"addr": Infinity, "name": "Lamp"}]}',
+        '{"Ctrlkey": "12345678", "BleDv": 5}',
+        '{"Ctrlkey": "12345678", "Group": 5}',
+        '{"Ctrlkey": "12345678", "Radar_Dv": 5}',
+        '{"Ctrlkey": "12345678", "BleDv": [{"addr": 1, "index": Infinity}]}',
+    ],
+)
+def test_odd_shapes_in_a_backup_are_read_around(text: str) -> None:
+    export = parse_export(text)
+    assert export.mesh_key == MESH_KEY
+    assert export.described.groups == []
+
+
+def test_deeply_nested_text_is_refused_with_a_reason() -> None:
+    with pytest.raises(ExportError):
+        parse_export("[" * 100_000 + "]" * 100_000 + ";12345678")
+
+
+def test_a_large_settings_file_without_a_key_is_given_up_on_quickly() -> None:
+    import time
+
+    text = "<map>" + 'name="ctrlKey"' * 60_000
+    started = time.monotonic()
+    with pytest.raises(ExportError, match="no mesh key"):
+        parse_export(text)
+    # About 20 seconds before the pattern was bounded
+    assert time.monotonic() - started < 2
+
+
+async def test_text_and_file_together_are_refused(hass: HomeAssistant, bridge) -> None:
+    flow_id = await start_user_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        flow_id,
+        {CONF_BRIDGE: BRIDGE, "export_text": "abc", "export_file": UPLOAD_ID},
+    )
+    assert result["errors"] == {"base": "export_twice"}
+
+    entry = await setup_mesh(hass)
+    flow_id = await start_app_export(hass, entry)
+    result = await hass.config_entries.options.async_configure(
+        flow_id, {"export_text": "abc", "export_file": UPLOAD_ID}
+    )
+    assert result["errors"] == {"base": "export_twice"}
+
+
+async def test_an_export_leaves_a_groups_effects_alone(
+    hass: HomeAssistant, bridge
+) -> None:
+    """The app's exports hold no effects, which is no reason to remove them."""
+    effects = [{"name": "Fade", "mode": "fade", "speed": 50, "steps": [2, 4]}]
+    entry = await setup_mesh(
+        hass,
+        light_subentry(1, title="Sofa"),
+        group_subentry(1, members=[1], effects=effects, title="Living room"),
+    )
+    flow_id = await start_app_export(hass, entry)
+    result = await hass.config_entries.options.async_configure(
+        flow_id, {"export_text": json.dumps(BACKUP)}
+    )
+    (option,) = result["data_schema"].schema["update"].config["options"]
+    assert option == {
+        "value": "group_1",
+        "label": "Living room (group 1): members 1, 2",
+    }
+    result = await hass.config_entries.options.async_configure(
+        flow_id, {"import": [], "update": ["group_1"]}
+    )
+    await hass.async_block_till_done()
+    group = next(
+        subentry
+        for subentry in entry.subentries.values()
+        if subentry.unique_id == "group_1"
+    )
+    assert group.data[CONF_MEMBERS] == [1, 2]
+    assert group.data[CONF_EFFECTS] == effects

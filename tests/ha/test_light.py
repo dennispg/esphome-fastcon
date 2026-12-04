@@ -15,7 +15,11 @@ from custom_components.fastcon.const import (
     KIND_RGB_WHITE,
     KIND_WHITE,
 )
-from custom_components.fastcon.light import brightness_byte, white_bytes
+from custom_components.fastcon.light import (
+    NEUTRAL_KELVIN,
+    brightness_byte,
+    white_bytes,
+)
 
 from .conftest import SEND_RAW, light_subentry, register_bridge, setup_mesh
 
@@ -201,3 +205,53 @@ async def test_state_survives_a_restart(hass: HomeAssistant, bridge) -> None:
     state = hass.states.get(LAMP)
     assert state.attributes["rgb_color"] == (0, 0, 255)
     assert state.attributes["brightness"] == 128
+
+
+@pytest.mark.parametrize(
+    ("kind", "light_data", "color_mode"),
+    [
+        # Warm and cold white in equal parts, where the bulb has both
+        ("rgb_cct", "99000000ffff", "color_temp"),
+        (KIND_CCT, "99000000ffff", "color_temp"),
+        (KIND_RGB_WHITE, "990000007f7f", "white"),
+        (KIND_RGB, "99ffffff0000", "rgb"),
+        (KIND_WHITE, "990000007f7f", "brightness"),
+    ],
+)
+async def test_dimming_before_any_color_sends_a_white(
+    hass: HomeAssistant, bridge, kind: str, light_data: str, color_mode: str
+) -> None:
+    """The short command can't be relied on to dim, so a color has to go with it."""
+    await setup_mesh(hass, light_subentry(1, kind))
+    await turn_on(hass, brightness=51)
+
+    assert bridge.light_data() == [light_data]
+    state = hass.states.get(LAMP)
+    assert state.attributes["brightness"] == 51
+    assert state.attributes["color_mode"] == color_mode
+    if color_mode == "color_temp":
+        assert state.attributes["color_temp_kelvin"] == NEUTRAL_KELVIN
+
+
+async def test_a_light_that_was_unavailable_at_shutdown_is_restored(
+    hass: HomeAssistant, bridge
+) -> None:
+    mock_restore_cache_with_extra_data(
+        hass,
+        [
+            (
+                State(LAMP, "unavailable"),
+                {
+                    "is_on": True,
+                    "brightness": 128,
+                    "color_mode": "rgb",
+                    "rgb_color": [0, 0, 255],
+                    "color_temp_kelvin": None,
+                },
+            )
+        ],
+    )
+    await setup_mesh(hass, light_subentry(1))
+    state = hass.states.get(LAMP)
+    assert state.state == "on"
+    assert state.attributes["rgb_color"] == (0, 0, 255)
