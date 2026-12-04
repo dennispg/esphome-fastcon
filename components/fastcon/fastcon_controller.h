@@ -53,7 +53,9 @@ namespace esphome
             // mesh key and the protocol can live outside the firmware. A newer payload with the
             // same key replaces one still waiting, like commands for one light. Returns false,
             // with a warning, if the payload doesn't fit in an advertisement or the queue is full.
-            bool send_raw(uint32_t key, const std::vector<uint8_t> &payload);
+            // seq is the caller's own number for this payload; the esphome.fastcon_sent event
+            // that reports what became of it carries it back.
+            bool send_raw(uint32_t key, const std::vector<uint8_t> &payload, int32_t seq = 0);
 
 #ifdef USE_FASTCON_BRIDGE_RX
             // Open a listen window (1 to 300 seconds). While it is open, each FastCon advertisement
@@ -75,7 +77,8 @@ namespace esphome
 
             bool queueCommand(uint32_t light_id_, const std::vector<uint8_t> &data,
                               std::function<void()> on_sent = {},
-                              const std::vector<uint8_t> &member_light_ids = {}, bool changes_color = true);
+                              const std::vector<uint8_t> &member_light_ids = {}, bool changes_color = true,
+                              int32_t raw_seq = 0);
 
             // Only pending full-color commands whose targets overlap this bulb/group
             // invalidate its baseline. Group 0 always overlaps every light.
@@ -162,11 +165,16 @@ namespace esphome
                 std::vector<uint8_t> member_light_ids{};
                 // Short group ON callbacks remember brightness, not a new color.
                 bool changes_color{true};
+                // A radio bridge payload's number from its caller, for the report if it is dropped
+                int32_t raw_seq{0};
             };
             static constexpr uint8_t MAX_START_REJECTIONS = 3;
 
             void retain_failed_command_(const Command &cmd); // queue_mutex_ held
             void finish_active_command_();
+            // Tell the radio bridge's caller that a queued command is being dropped, if it is
+            // one of its payloads (see report_sent_)
+            void report_dropped_(const Command &cmd);
             bool active_raw_done_{false};
             bool active_raw_ok_{false};
             bool active_start_done_{false};
@@ -197,21 +205,33 @@ namespace esphome
             static constexpr size_t MAX_PAYLOAD_SIZE = 24;
 
 #ifdef USE_FASTCON_BRIDGE
-            // The fastcon_send_raw action Home Assistant calls: data is the payload as hex
-            void on_bridge_send_raw_(int32_t key, std::string data);
+            // The fastcon_send_raw action Home Assistant calls: data is the payload as hex,
+            // seq the caller's number for it
+            void on_bridge_send_raw_(int32_t key, std::string data, int32_t seq);
             // The fastcon_describe action Home Assistant calls: reports the lights, groups and
             // effects declared in the config as esphome.fastcon_config events, each carrying
-            // the caller's request number, and a last one of type "done"
+            // the caller's request number, and a last one of type "done". A request that
+            // arrives while another is still being answered is answered after it.
             void on_bridge_describe_(int32_t request);
             // The events still to go out, one per loop so they don't crowd the API connection
             std::deque<std::map<std::string, std::string>> describe_queue_;
+            // How many requests' answers may wait at once
+            static constexpr uint8_t MAX_DESCRIBE_REQUESTS = 4;
+            uint8_t describe_requests_{0};
             // Queue an esphome.fastcon_sent event for a fastcon_send_raw payload: sent once it
-            // has gone out, or dropped if the queue had no room for it. Each carries this
-            // device's name and the caller's key. A payload replaced by a newer one with the
+            // has gone out, or dropped if it never will (refused on arrival, no room in the
+            // queue, or given up on after repeated failures). Each carries this device's
+            // name and the caller's key and seq. A payload replaced by a newer one with the
             // same key is not reported; the newer one is.
-            void report_sent_(uint32_t key, bool sent);
+            struct SentReport
+            {
+                int64_t key;
+                int32_t seq;
+                bool sent;
+            };
+            void report_sent_(int64_t key, int32_t seq, bool sent);
             static constexpr size_t MAX_SENT_REPORTS = 32;
-            std::deque<std::pair<uint32_t, bool>> sent_queue_;
+            std::deque<SentReport> sent_queue_;
 #endif
 #ifdef USE_FASTCON_BRIDGE_RX
             // The fastcon_listen action Home Assistant calls

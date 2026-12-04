@@ -303,34 +303,39 @@ These layouts were worked out by analysing the brMesh Android app (5.92), for in
 
 ```yaml
 api:
-  custom_services: true   # lets the component add its own action
+  custom_services: true   # lets the component add its own actions
 
 fastcon:
   bridge: true
   # mesh_key is only needed if you also declare lights here
 ```
 
-This adds one action to the device in Home Assistant, `esphome.<device name>_fastcon_send_raw`:
+This adds two actions to the device in Home Assistant: `fastcon_send_raw`, described here, and [`fastcon_describe`](#reporting-the-yaml-lights). With `esp32_ble_tracker` there is a third, [`fastcon_listen`](#listening).
+
+`esphome.<device name>_fastcon_send_raw` takes three arguments, all required:
 
 - **key** (int, 0 or higher): which queue slot to use. A newer payload with the same key replaces one that is still waiting, the same way a newer command for a light replaces an older one. Use one key per bulb or group, so fast changes such as dimming don't pile up.
 - **data** (string): the payload as hex, 1 to 24 bytes. This is the manufacturer data that follows the company id `F0 FF`, already encrypted and whitened. The controller sends it unchanged.
+- **seq** (int): any number of your choosing. It comes back in the event that reports what became of this payload, to tell payloads sent under one key apart.
 
 ```yaml
 action: esphome.fastcon_bridge_fastcon_send_raw
 data:
   key: 1
   data: "5a1c0e..."
+  seq: 42
 ```
 
-`repeat_count`, `adv_duration` and the other timing options apply to these payloads too. A payload that is not valid hex or is too long is dropped with a warning in the log. From a lambda, the same call is `id(fastcon_controller).send_raw(key, {0x5a, 0x1c, ...})`.
+`repeat_count`, `adv_duration` and the other timing options apply to these payloads too. From a lambda, the same call is `id(fastcon_controller).send_raw(key, {0x5a, 0x1c, ...})`, with the seq as an optional third argument.
 
-For each payload the device fires an `esphome.fastcon_sent` event in Home Assistant:
+The device then fires an `esphome.fastcon_sent` event in Home Assistant:
 
 - **device**: the ESPHome device's name
 - **key**: the key the payload was sent with
-- **result**: `sent` once the payload has gone out on the radio (with `repeat_count`, after the first time), or `dropped` if the queue was full
+- **seq**: the seq it was sent with
+- **result**: `sent` once the payload has gone out on the radio (with `repeat_count`, after the first time), or `dropped` if it never will. A payload is dropped when it is refused on arrival (a negative key, data that is not hex or not 1 to 24 bytes), when the queue is full, or when the Bluetooth controller has rejected it three times. Each case also logs a warning.
 
-A payload that was replaced by a newer one with the same key gets no event; the newer one does. `sent` means the bridge transmitted it, not that a bulb received it.
+Every payload gets one event, with two exceptions. A payload that was replaced by a newer one with the same key gets none; the newer one does. And nothing is fired while no API client is connected. `sent` means the bridge transmitted it, not that a bulb received it.
 
 ### Listening
 
@@ -346,7 +351,7 @@ fastcon:
   bridge: true
 ```
 
-This adds a second action, `esphome.<device name>_fastcon_listen`, with one argument:
+This adds the action `esphome.<device name>_fastcon_listen`, with one argument:
 
 - **seconds** (int, 1 to 300): how long to listen. Calling it again restarts the window. A longer time is shortened to 300, with a warning in the log.
 
@@ -363,7 +368,7 @@ With `continuous: false` the window starts a scan and stops it when it closes. I
 
 ### Reporting the YAML lights
 
-A third action, `esphome.<device name>_fastcon_describe`, reports the lights, groups and `fastcon_scene` effects declared in the device's YAML, so the Home Assistant integration can import them. It takes one argument:
+The action `esphome.<device name>_fastcon_describe` reports the lights, groups and `fastcon_scene` effects declared in the device's YAML, so the Home Assistant integration can import them. It takes one argument:
 
 - **request** (int): any number. It comes back in each answer, to tell the answers to different requests apart.
 
@@ -375,6 +380,8 @@ The device answers with `esphome.fastcon_config` events, one for each light, gro
 | `group` | `name`, `group_id`, `members` (light IDs separated by commas), and the same three options |
 | `effect` | `group_id`, `name`, `mode` (`flash` or `fade`), `speed`, `steps` (hex, one byte per step) |
 | `done` | `lights` and `groups`: how many of each were reported, and `mesh_key` (8 hex characters) if the controller has one |
+
+A request that arrives while another is still being answered is answered after it. Up to four can wait; a further one is ignored with a warning in the log.
 
 The mesh key is included so the integration can take the lights over without it being typed in again. It goes to whoever can call the action. That is whoever can already control these lights through the device, but the key also lets them control the bulbs without it, so this is one more reason to set an API encryption key.
 
