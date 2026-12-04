@@ -5,22 +5,51 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # Weekly, so breaking changes in new Home Assistant releases are caught before users hit them
+  schedule:
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
 
 jobs:
-  test:
-    name: Home Assistant integration tests
+  lint:
+    name: Lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - uses: astral-sh/setup-uv@v6
 
+      # The same version as in uv.lock, so a new ruff release can't fail the build
       - name: Lint
         run: |
-          uvx ruff check custom_components tests/ha
-          uvx ruff format --check custom_components tests/ha
+          uvx ruff@0.8.5 check custom_components tests/ha
+          uvx ruff@0.8.5 format --check custom_components tests/ha
+
+  test:
+    # Each Python version resolves to the newest Home Assistant that supports it:
+    # 3.13 to an older release, 3.14 to the current one
+    name: Home Assistant integration tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
 
       # Home Assistant needs its own Python version, so the tests run in their own
       # environment, not the project's
       - name: Test
-        run: uv run --no-project --python 3.13 --with pytest-homeassistant-custom-component pytest
+        run: uv run --no-project --python ${{ matrix.python }} --with pytest-homeassistant-custom-component pytest
+
+  hassfest:
+    name: Hassfest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: home-assistant/actions/hassfest@master
