@@ -444,6 +444,8 @@ Use it or the YAML lights above for a given bulb, not both.
 
 Lights and groups can be changed later from their menu on the FastCon entry.
 
+The integration and the bridge's firmware belong together. After updating the integration, flash the bridge again with the same version of this repository. A bridge that is behind is named as such in the error when a light is used.
+
 ### Importing from the brMesh app
 
 **Untested with a real export.** The reading follows [ha-esp-ble-bridge](https://github.com/Zoft123/ha-esp-ble-bridge), which imports real exports, and is tested against files built the same way. If yours isn't read correctly, please report it.
@@ -466,13 +468,17 @@ What comes across:
 What doesn't:
 
 - Effects. The app's scenes are not read, so add [effects](#built-in-effects) to a group by hand.
-- Devices that are not lights (sockets, curtains, panels, sensors, gateways), and bulbs with a light ID above 255. They are listed as left out.
+- Devices that are not lights (sockets, curtains, panels, sensors, gateways), and bulbs with a light ID above 255. They are listed as left out, at setup before the mesh is created.
 - The app's second mesh, for lamps with a radar sensor. It has its own key.
 - A bulb of a type the integration doesn't know is added as a color bulb with warm and cold white. Change it from the light's menu if that is wrong.
 
 The groups need no **Assign members** press, since the app already wrote each group's number into its bulbs.
 
-To add bulbs you paired in the app later, export again and choose **Configure > Import lights from the brMesh app** on the FastCon entry. It offers the lights and groups that aren't in Home Assistant yet. An export with a different mesh key is refused there; add it as its own mesh.
+To add bulbs you paired in the app later, export again and choose **Configure > Import lights from the brMesh app** on the FastCon entry. It offers the lights and groups that aren't in Home Assistant yet.
+
+It also lists the lights and groups that Home Assistant has already and that the export describes differently: another name, bulb type or set of members. Each line says what would change, and nothing changes unless you pick it, so what you changed in Home Assistant on purpose stays. A group's effects are never touched, since the export doesn't hold them.
+
+An export with a different mesh key is refused there. If the app gave your mesh a new key, change the key with **Reconfigure** on the mesh's menu. If it is another mesh, add it as its own.
 
 The export is encrypted with a key that is the same in every copy of the app, so anyone who has the file has your mesh key. Treat it like the key.
 
@@ -485,7 +491,9 @@ If the ESP32 already has your lights in its YAML, the integration can read them 
 3. Everything the device declares is added: names, IDs, bulb types, group members and `fastcon_scene` effects. Other effects and options such as transitions don't come across. Delete any light or group you don't want from its menu.
 4. Remove the `light:` entries from the ESP32's configuration (and `mesh_key`, if you like) and flash again.
 
-For a mesh that is already set up, **Configure > Import lights from the bridge** on the FastCon entry does the same, and lets you pick which of the lights and groups not yet in Home Assistant to add.
+For a mesh that is already set up, **Configure > Import lights from the bridge** on the FastCon entry does the same, and lets you pick which of the lights and groups not yet in Home Assistant to add. Lights and groups that the YAML describes differently from Home Assistant are listed too, and are only changed if you pick them. A bridge whose YAML holds another mesh key than the mesh's is refused.
+
+If two lights in the YAML share a light ID, the first is taken and the other is listed as left out.
 
 Between steps 3 and 4 each bulb has two entities in Home Assistant, the old ESPHome one and the new one. They work, but each only knows about its own commands. The old entities' history and any automations that use them don't move to the new ones.
 
@@ -493,10 +501,11 @@ Between steps 3 and 4 each bulb has two entities in Home Assistant, the old ESPH
 
 - Single bulbs: on/off, brightness, color, color temperature and white, with the same rules as the YAML lights (a plain on or off keeps the bulb's own color, and dimming sends the color along).
 - Groups: one broadcast for the whole group, shown on the members' entities without sending to them again. Group `0` reaches every bulb. See [Group Control](#group-control) for how groups work on the bulbs.
-- A group with a number and members gets an **Assign members** button, which writes the group's number into each member bulb. Press it once after adding the group or changing its members.
+- A group with a number and members gets an **Assign members** button, which writes the group's number into each member bulb. Press it once after adding the group or adding members to it. A bulb that is taken out of a group, or whose group is removed, is told so by itself. A bulb keeps one group number, so a light can be a member of one numbered group (and of group `0`).
 - The bulbs' built-in effects, on groups, picked from the light's effect list. They are written like the YAML `fastcon_scene` effects: a name, a mode, a speed and steps.
-- Lights show as unavailable while the bridge's action isn't there, for example before the ESPHome device has first connected.
-- The bulbs never confirm anything, so the state shown is what was last sent. The bridge does report when a command has gone out on the radio, and the state changes then. If its queue was full and it dropped the command, the action fails with an error.
+- Lights show as unavailable while the bridge's ESPHome device is not connected to Home Assistant.
+- The bulbs never confirm anything, so the state shown is what was last sent. The bridge does report when a command has gone out on the radio, and the state changes then. If the bridge dropped the command, because its queue was full or its radio refused, the action fails with an error and the light keeps showing what it showed.
+- A light that has never been given a color has none to send. Dimming it, or ending an effect on it, then sets a white: warm and cold white in equal parts on bulbs that have both.
 
 Two things differ from the YAML lights:
 
@@ -511,8 +520,8 @@ The bridge has to be able to listen, so its ESPHome configuration needs `esp32_b
 
 1. Reset the bulbs you want to add, so they are in pairing mode (usually by switching them off and on several times, until they blink), and leave them on.
 2. On the FastCon entry, choose **Configure > Pair new bulbs**.
-3. For 30 seconds the integration asks bulbs to identify themselves. Each reset bulb that answers is given the next free light ID and the mesh's key, and is then expected to answer with that key.
-4. Pick which of the bulbs found to add as lights. Each gets the bulb type it reported. Rename them, or change the type, from each light's menu.
+3. For 30 seconds the integration asks bulbs to identify themselves. It first listens to the mesh for a few seconds. Each reset bulb that answers is then given a free light ID and the mesh's key, and is expected to answer with that key. Leave the window open until the search is over.
+4. Pick which of the bulbs that were paired to add as lights. Each gets the bulb type it reported. Rename them, or change the type, from each light's menu.
 
 Things to know:
 
@@ -521,6 +530,25 @@ Things to know:
 - If bulbs aren't found, let the bridge listen more of the time while pairing, with `interval: 50ms` and `window: 25ms` under the tracker's `scan_parameters` (the values ha-esp-ble-bridge uses).
 - The brMesh app doesn't know about bulbs paired here. To use both, pair in the app and [import its export](#importing-from-the-brmesh-app), or add the light by hand.
 - A bulb listed as "no answer" was given its ID and key but wasn't heard afterwards. It may still have been paired: add it and try it.
+- A bulb that was given a light ID keeps it, also if you don't add it as a light or close the window. Its ID is kept aside and not given to another bulb. To use the bulb later, add a light with that ID by hand. To free the bulb, reset it.
+- A light ID counts as taken if a light in Home Assistant has it, if a bulb paired earlier was given it, or if a bulb of this mesh is heard using it during the search. The last one is what protects bulbs you paired in the app and never added to Home Assistant, and it only works for bulbs that are on and in range. Import or add those bulbs first if you can.
+
+### Replacing a bulb
+
+**Untested on real bulbs**, like pairing. When a bulb breaks and is swapped, or a bulb was reset, **Configure > Replace a light's bulb** gives the new bulb the light's ID. The light keeps its entity, history, automations and groups.
+
+1. Take the old bulb out, or reset it. Two bulbs with one light ID answer as one.
+2. Reset the new bulb and leave it on. It has to be the only reset bulb in range.
+3. Choose **Configure > Replace a light's bulb** on the FastCon entry and pick the light.
+
+The new bulb gets the light's ID and the mesh's key. If the light is in a numbered group, the group's number is written into the bulb, and if the bulb reports another type than the light has, the light's bulb type is changed to it. Nothing is changed when more than one reset bulb answers, or when a bulb of the mesh still answers with the light's ID.
+
+### Reporting a problem
+
+Two things help with a report:
+
+- **Diagnostics.** On the FastCon entry, choose **Download diagnostics** from the menu. The file lists the mesh's lights and groups and the bridge's state. The mesh key is left out of it.
+- **Debug logging.** On the integration's page, choose **Enable debug logging**, repeat what went wrong, then disable it to download the log. It records what an export or a bridge's report held, which bulbs answered a pairing search and which light IDs they were given, and payloads the bridge dropped or didn't report. The mesh key is never logged.
 
 ### Developing
 
