@@ -2,6 +2,10 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include "esphome/core/defines.h"
+#ifdef USE_FASTCON_BRIDGE
+#include "esphome/core/application.h"
+#endif
 #include "esphome/core/component_iterator.h"
 #include "esphome/core/log.h"
 #include "esphome/components/light/color_mode.h"
@@ -229,6 +233,9 @@ namespace esphome
                          (int) seconds);
                 return;
             }
+            if (static_cast<uint32_t>(seconds) > MAX_LISTEN_SECONDS)
+                ESP_LOGW(TAG, "fastcon_listen: %d s is more than the longest window, listening for %u s",
+                         (int) seconds, (unsigned) MAX_LISTEN_SECONDS);
             this->listen(static_cast<uint32_t>(seconds));
         }
 
@@ -237,7 +244,9 @@ namespace esphome
             seconds = std::clamp<uint32_t>(seconds, 1, MAX_LISTEN_SECONDS);
             if (!this->listening_)
             {
-                this->listen_started_scan_ = false;
+                // A scan the last window still owes a stop is this window's to stop instead
+                this->listen_started_scan_ = this->listen_stop_owed_;
+                this->listen_stop_owed_ = false;
                 this->reported_.fill(Reported{});
             }
             this->listening_ = true;
@@ -248,17 +257,34 @@ namespace esphome
 
         void FastconController::listen_loop_(uint32_t now)
         {
-            if (!this->listening_)
+            if (!this->listening_ && !this->listen_stop_owed_)
                 return;
 
             const auto scanner = this->parent_->get_scanner_state();
+            if (!this->listening_)
+            {
+                // The window closed while its scan was still starting. Stop it as soon as it
+                // runs, or it would go on for the tracker's whole scan duration and get in
+                // the way of sending.
+                if (scanner == esp32_ble_tracker::ScannerState::RUNNING)
+                    this->parent_->stop_scan();
+                if (scanner == esp32_ble_tracker::ScannerState::RUNNING ||
+                    scanner == esp32_ble_tracker::ScannerState::IDLE)
+                    this->listen_stop_owed_ = false;
+                return;
+            }
             if (now - this->listen_start_ >= this->listen_duration_)
             {
                 this->listening_ = false;
                 // Only a scan this window started is stopped: stop_scan() also turns off the
                 // tracker's continuous scanning
-                if (this->listen_started_scan_ && scanner == esp32_ble_tracker::ScannerState::RUNNING)
-                    this->parent_->stop_scan();
+                if (this->listen_started_scan_)
+                {
+                    if (scanner == esp32_ble_tracker::ScannerState::RUNNING)
+                        this->parent_->stop_scan();
+                    else if (scanner != esp32_ble_tracker::ScannerState::IDLE)
+                        this->listen_stop_owed_ = true;
+                }
                 ESP_LOGD(TAG, "Listen window closed");
                 return;
             }
@@ -318,8 +344,16 @@ namespace esphome
                     hex += pair;
                 }
                 ESP_LOGD(TAG, "Heard %s (%d dBm): %s", mac, device.get_rssi(), hex.c_str());
+                // With nobody connected the event would only log a warning
+                if (!this->is_connected())
+                    continue;
                 this->fire_homeassistant_event("esphome.fastcon_advertisement",
-                                               {{"mac", mac}, {"rssi", std::to_string(device.get_rssi())}, {"data", hex}});
+                                               {
+                                                   {"device", std::string(App.get_name().c_str())},
+                                                   {"mac", mac},
+                                                   {"rssi", std::to_string(device.get_rssi())},
+                                                   {"data", hex},
+                                               });
             }
             return reported;
         }

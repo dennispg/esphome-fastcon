@@ -1149,6 +1149,20 @@ static void test_bridge_payloads_replace_in_place()
     assert(c.queue_.back().data == std::vector<uint8_t>{0x02});
     assert(!c.send_raw(9, {0x04}) && "a full queue must be reported to the caller");
     assert(!c.send_raw(7, {}) && "an empty payload is refused");
+    assert(c.send_raw(7, std::vector<uint8_t>(24, 0x05)) && "24 bytes fill an advertisement");
+    assert(!c.send_raw(7, std::vector<uint8_t>(25, 0x05)) && "25 bytes do not fit in an advertisement");
+    assert(!c.send_raw(0x80000000, {0x06}) && "a key that would wrap past the bridge's range is refused");
+    assert(c.queue_.size() == 2 && c.queue_.front().data.size() == 24 && "a refused payload leaves the queue alone");
+
+    // Bridge key 7 and YAML light 7 are different slots
+    TestController shared;
+    shared.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    const auto light_7 = shared.single_control(7, {0xff});
+    assert(shared.queueCommand(7, light_7));
+    assert(shared.send_raw(7, {0x07}));
+    assert(shared.queue_.size() == 2 && "a bridge payload must not replace a light's command");
+    assert(shared.queue_.front().data == light_7);
+    assert(shared.queue_.back().data == std::vector<uint8_t>{0x07});
 }
 
 int main(int argc, char **argv)

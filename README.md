@@ -297,15 +297,16 @@ fastcon:
 
 This adds a second action, `esphome.<device name>_fastcon_listen`, with one argument:
 
-- **seconds** (int, 1 to 300): how long to listen. Calling it again restarts the window.
+- **seconds** (int, 1 to 300): how long to listen. Calling it again restarts the window. A longer time is shortened to 300, with a warning in the log.
 
 While the window is open, each FastCon advertisement heard (manufacturer data with company id `F0 FF`) fires an `esphome.fastcon_advertisement` event in Home Assistant with:
 
+- **device**: the name of the ESPHome device that heard it, to tell bridges apart
 - **mac**: the sender's address, such as `A4:C1:38:12:34:56`
 - **rssi**: signal strength in dBm
 - **data**: the payload as hex, exactly as received
 
-Bulbs repeat each advertisement many times, so an identical one from the same sender is reported at most once a second. Nothing is reported outside a listen window.
+Bulbs repeat each advertisement many times, so an identical one from the same sender is reported at most once a second. Nothing is reported outside a listen window, or while no API client is connected.
 
 With `continuous: false` the window starts a scan and stops it when it closes. If your tracker scans continuously for another component, the window uses that scan and leaves it running. Commands can still be sent while listening, but the radio is shared, so bulbs are more likely to miss them. Keep windows short. From a lambda, the same call is `id(fastcon_controller).listen(10)`.
 

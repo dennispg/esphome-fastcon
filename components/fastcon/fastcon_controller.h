@@ -57,8 +57,8 @@ namespace esphome
 #ifdef USE_FASTCON_BRIDGE_RX
             // Open a listen window (1 to 300 seconds). While it is open, each FastCon advertisement
             // heard is reported to Home Assistant as an esphome.fastcon_advertisement event with
-            // the sender's address, the signal strength and the payload as hex. Calling it again
-            // restarts the window.
+            // this device's name, the sender's address, the signal strength and the payload as
+            // hex. Calling it again restarts the window.
             void listen(uint32_t seconds);
             bool is_listening() const { return listening_; }
             // Whether the window starts and stops scans itself. Off when the tracker scans
@@ -216,6 +216,8 @@ namespace esphome
             bool listening_{false};
             bool listen_manages_scan_{true};
             bool listen_started_scan_{false};
+            // The window closed while its scan could not be stopped yet
+            bool listen_stop_owed_{false};
             uint32_t listen_start_{0};
             uint32_t listen_duration_{0};
 #endif
