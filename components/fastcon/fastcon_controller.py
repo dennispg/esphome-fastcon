@@ -87,7 +87,30 @@ def _validate_key_or_bridge(config):
     return config
 
 
+ACTIONS_NEEDING_KEY = ("fastcon.set_group", "fastcon.assign_members")
+
+
+def _find_actions(node, names):
+    """Yield (name, config) for each of the named actions anywhere in a validated config."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in names:
+                yield key, value
+            yield from _find_actions(value, names)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _find_actions(item, names)
+
+
 def _final_validate(config):
+    # A bridge-only controller has no mesh key, and these actions encrypt with it
+    if CONF_MESH_KEY not in config:
+        for name, action in _find_actions(fv.full_config.get(), ACTIONS_NEEDING_KEY):
+            if not isinstance(action, dict) or action.get(CONF_ID) == config[CONF_ID]:
+                raise cv.Invalid(
+                    f"{name} needs a mesh_key on its fastcon controller. A controller "
+                    "without one (bridge: true) only sends what Home Assistant gives it"
+                )
     # The bridge's action is registered from C++, which the api component only
     # compiles in when asked to
     if config[CONF_BRIDGE]:

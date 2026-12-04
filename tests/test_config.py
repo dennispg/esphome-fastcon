@@ -91,6 +91,23 @@ class ConfigTest(unittest.TestCase):
     def test_lights_on_a_bridge_need_a_mesh_key(self):
         self.validate(self.bridge_config(lights=True), False, "needs a mesh_key")
 
+    def test_group_actions_on_a_bridge_need_a_mesh_key(self):
+        actions = {
+            "fastcon.set_group": {"light_id": 2, "group_id": 1},
+            "fastcon.assign_members": {},
+        }
+        for name, action in actions.items():
+            with self.subTest(action=name):
+                button = {
+                    "platform": "template", "name": "Group", "on_press": [{name: action}],
+                }
+                config = self.bridge_config()
+                config["button"] = [button]
+                self.validate(config, False, f"{name} needs a mesh_key")
+                config = self.bridge_config(mesh_key="12345678")
+                config["button"] = [button]
+                self.validate(config, True)
+
     def test_bridge_needs_api_custom_services(self):
         self.validate(self.bridge_config(api={}), False, "custom_services: true")
         self.validate(self.bridge_config(api=False), False, "custom_services: true")
