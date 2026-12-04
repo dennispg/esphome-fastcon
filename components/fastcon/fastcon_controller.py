@@ -43,13 +43,10 @@ def validate_hex_bytes(value):
     # cv.sensitive can mask it: it only masks string values.
     if isinstance(value, str):
         value = value.replace(" ", "")
-        if len(value) != 8:
-            raise cv.Invalid("Mesh key must be exactly 4 bytes (8 hex characters)")
-
-        try:
-            int(value, 16)
-        except ValueError as err:
-            raise cv.Invalid(f"Invalid hex value: {err}")
+        if len(value) != 8 or any(
+            char not in "0123456789abcdefABCDEF" for char in value
+        ):
+            raise cv.Invalid("Mesh key must be exactly 8 hex digits (4 bytes)")
         return value.lower()
     raise cv.Invalid("Mesh key must be a string")
 
@@ -68,7 +65,13 @@ AssignMembersAction = fastcon_ns.class_(
     "AssignMembersAction", automation.Action, cg.Parented.template(FastconController)
 )
 
-CONFIG_SCHEMA = cv.Schema(
+def validate_queue_size(config):
+    if config[CONF_MAX_QUEUE_SIZE] < 2:
+        raise cv.Invalid("max_queue_size must be at least 2 for the two-packet group scene operation")
+    return config
+
+
+CONFIG_SCHEMA = cv.All(cv.Schema(
     {
         cv.Optional(CONF_ID, default="fastcon_controller"): cv.declare_id(
             FastconController
@@ -93,7 +96,7 @@ CONFIG_SCHEMA = cv.Schema(
             min=1, max=5
         ),
     }
-).extend(cv.COMPONENT_SCHEMA)
+).extend(cv.COMPONENT_SCHEMA), validate_queue_size)
 
 
 async def to_code(config):

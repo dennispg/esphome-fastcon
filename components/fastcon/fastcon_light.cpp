@@ -99,9 +99,8 @@ namespace esphome
 
         void FastconLight::send_scene_()
         {
-            this->controller_->send_group_scene(this->group_id_, this->scene_->flash, this->scene_->speed,
-                                                this->scene_->steps, this->get_member_ids_());
-            this->scene_sent_ = true;
+            this->scene_sent_ = this->controller_->send_group_scene(this->group_id_, this->scene_->flash, this->scene_->speed,
+                                                                   this->scene_->steps, this->get_member_ids_());
         }
 
         light::LightTraits FastconLight::get_traits()
@@ -169,9 +168,10 @@ namespace esphome
             if (light_data.size() != 6)
                 return light_data;
             auto shown = shown_bytes(light_data);
-            if (shown == this->shown_ && !resent)
+            if (shown == this->shown_ && !resent && !this->controller_->color_in_flight(
+                    this->is_group_ ? this->group_id_ : this->light_id_, this->is_group_,
+                    this->is_group_ ? this->get_member_ids_() : std::vector<uint8_t>{}))
                 return {light_data[0]};
-            this->shown_ = std::move(shown);
             return light_data;
         }
 
@@ -183,16 +183,14 @@ namespace esphome
             auto call = this->state_->make_call();
             if (light_data.size() == 6)
             {
-                // The group command set a color and brightness, so the bulb shows them now
-                this->shown_ = shown_bytes(light_data);
+                // Mirror the requested color now; the transmitted-color baseline is updated only
+                // when the controller confirms that the group advertisement started.
                 call.from_light_color_values(values);
             }
             else
             {
                 // A plain on/off: the bulb kept its own color, so the entity keeps its color too. A group
                 // "on" carries the group's brightness, which the bulb now has.
-                if (values.is_on() && !this->shown_.empty())
-                    this->shown_[0] = light_data[0] & 0x7F;
                 call.set_state(values.is_on());
                 if (values.is_on())
                     call.set_brightness(values.get_brightness());
@@ -251,13 +249,29 @@ namespace esphome
 
                 // One broadcast for every bulb in the group
                 const auto sent = this->drop_unchanged_color_(light_data, resent);
-                this->controller_->send_group(this->group_id_, sent, this->get_member_ids_());
+                const auto members_for_send = this->get_members_();
+                std::function<void()> on_sent;
+                if (sent.size() == 6)
+                    on_sent = [this, sent, members_for_send]() {
+                        this->shown_ = shown_bytes(sent);
+                        for (auto *member : members_for_send)
+                            member->shown_ = shown_bytes(sent);
+                    };
+                else if (sent.size() == 1 && (sent[0] & 0x80) != 0)
+                    on_sent = [sent, members_for_send]() {
+                        // A short group ON changes brightness but keeps each bulb's
+                        // own color. Commit only once both GAP completions succeed.
+                        for (auto *member : members_for_send)
+                            if (member->shown_.size() == 6)
+                                member->shown_[0] = sent[0] & 0x7F;
+                    };
+                const bool accepted = this->controller_->send_group(this->group_id_, sent, this->get_member_ids_(), std::move(on_sent));
 
                 const auto &members = this->get_members_();
 
                 // Show the result on the members' entities. Only the end state of a transition is
                 // mirrored, so members don't each run (and send) the intermediate steps.
-                if (state->current_values == state->remote_values)
+                if (accepted && state->current_values == state->remote_values)
                 {
                     for (auto *member : members)
                         member->mirror(state->remote_values, sent);
@@ -301,7 +315,10 @@ namespace esphome
             ESP_LOGV(TAG, "Advertisement Payload (%u bytes): %s", (unsigned) adv_data.size(), vector_to_hex_string(adv_data).c_str());
 
             // Send the advertisement
-            this->controller_->queueCommand(this->light_id_, adv_data);
+            std::function<void()> on_sent;
+            if (light_data.size() == 6)
+                on_sent = [this, light_data]() { this->shown_ = shown_bytes(light_data); };
+            this->controller_->queueCommand(this->light_id_, adv_data, std::move(on_sent));
         }
     } // namespace fastcon
 } // namespace esphome

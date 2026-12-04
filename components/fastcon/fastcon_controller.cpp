@@ -13,32 +13,144 @@ namespace esphome
     {
         static const char *const TAG = "fastcon.controller";
 
-        void FastconController::queueCommand(uint32_t light_id_, const std::vector<uint8_t> &data)
+        bool FastconController::queueCommand(uint32_t light_id_, const std::vector<uint8_t> &data,
+                                             std::function<void()> on_sent,
+                                             const std::vector<uint8_t> &member_light_ids, bool changes_color)
         {
             std::lock_guard<std::mutex> lock(queue_mutex_);
 
-            // Newest command wins. If this light already has a command waiting
-            // (a first send or a repeat), replace it in place and restart its repeat count.
-            for (auto &cmd : queue_)
+            // Single-light transitions write on every loop. Preserve their queue positions
+            // so the first configured light cannot continually jump ahead of the others.
+            // Group broadcasts may overlap: replace those at the tail separately, keeping
+            // the surviving groups in chronological order.
+            const bool group_key = (light_id_ >= GROUP_QUEUE_KEY && light_id_ < SET_GROUP_QUEUE_KEY) ||
+                                   (light_id_ >= GROUP_ON_QUEUE_KEY);
+            if (!group_key)
             {
-                if (cmd.light_id == light_id_)
+                for (auto &cmd : queue_)
                 {
-                    cmd.data = data;
-                    cmd.sends_left = repeat_count_;
-                    ESP_LOGV(TAG, "Replaced pending command for light %u", (unsigned) light_id_);
-                    return;
+                    if (cmd.light_id == light_id_)
+                    {
+                        // A transition write replaces its own pending command in place. Carry the
+                        // failure budget across the replacement, so a persistently rejected start
+                        // cannot get a fresh budget from every write and starve the other lights.
+                        const uint8_t carried_rejections = cmd.start_rejections;
+                        cmd = Command{light_id_, data, repeat_count_, std::move(on_sent), ++next_generation_,
+                                      0, member_light_ids, changes_color};
+                        cmd.start_rejections = carried_rejections;
+                        ESP_LOGV(TAG, "Replaced pending command for light %u", (unsigned) light_id_);
+                        return true;
+                    }
                 }
             }
+            else
+                queue_.erase(std::remove_if(queue_.begin(), queue_.end(),
+                                            [&](const Command &cmd) { return cmd.light_id == light_id_; }),
+                             queue_.end());
 
             if (queue_.size() >= max_queue_size_)
             {
                 ESP_LOGW(TAG, "Command queue full (size=%u), dropping command for light %u",
                          (unsigned) queue_.size(), (unsigned) light_id_);
-                return;
+                return false;
             }
 
-            queue_.push_back(Command{light_id_, data, repeat_count_});
+            queue_.push_back(Command{light_id_, data, repeat_count_, std::move(on_sent), ++next_generation_,
+                                     0, member_light_ids, changes_color});
             ESP_LOGV(TAG, "Command queued, queue size: %u", (unsigned) queue_.size());
+            return true;
+        }
+
+        bool FastconController::color_in_flight(uint8_t id, bool is_group,
+                                                const std::vector<uint8_t> &member_light_ids) const
+        {
+            const uint32_t key = is_group ? GROUP_QUEUE_KEY + id : id;
+            const auto contains = [](const std::vector<uint8_t> &ids, uint32_t target) {
+                return std::find(ids.begin(), ids.end(), target) != ids.end();
+            };
+            const auto affects = [&](const Command &cmd) {
+                if (!cmd.on_sent || !cmd.changes_color)
+                    return false;
+                if (cmd.light_id == key || cmd.light_id == GROUP_QUEUE_KEY || key == GROUP_QUEUE_KEY)
+                    return true;
+                if (contains(cmd.member_light_ids, key) || contains(member_light_ids, cmd.light_id))
+                    return true;
+                return std::any_of(member_light_ids.begin(), member_light_ids.end(),
+                                   [&](uint8_t member) { return contains(cmd.member_light_ids, member); });
+            };
+            std::lock_guard<std::mutex> lock(queue_mutex_);
+            if (active_command_pending_ && affects(active_command_))
+                return true;
+            return std::any_of(queue_.begin(), queue_.end(), affects);
+        }
+
+        void FastconController::retain_failed_command_(const Command &cmd)
+        {
+            // Remove the failed attempt's provisional repeat, but never a newer write.
+            queue_.erase(std::remove_if(queue_.begin(), queue_.end(),
+                                        [&](const Command &c) { return c.generation == cmd.generation; }),
+                         queue_.end());
+            // Exact-target supersession is intentional: a newer single does not replace a failed group (both send, group first); a newer group supersedes an in-flight single via active_command_superseded_.
+            if (std::any_of(queue_.begin(), queue_.end(),
+                            [&](const Command &c) { return c.light_id == cmd.light_id; }))
+            {
+                ESP_LOGW(TAG, "Dropping failed command for light %u superseded by a newer command", (unsigned) cmd.light_id);
+                return;
+            }
+            if (cmd.start_rejections >= MAX_START_REJECTIONS)
+            {
+                // Drop rather than reorder: a later group may overlap this command.
+                if (cmd.light_id >= GROUP_ON_QUEUE_KEY && cmd.light_id < GROUP_ON_QUEUE_KEY + 0x10000)
+                {
+                    const uint32_t group_id = cmd.light_id - GROUP_ON_QUEUE_KEY;
+                    queue_.erase(std::remove_if(queue_.begin(), queue_.end(),
+                                                [&](const Command &c) { return c.light_id == GROUP_QUEUE_KEY + group_id; }),
+                                 queue_.end());
+                    ESP_LOGW(TAG, "Dropping group %u effect pre-effect and its scene after repeated advertising start rejection",
+                             (unsigned) group_id);
+                }
+                else
+                    ESP_LOGW(TAG, "Dropping command for light %u after repeated advertising start rejection", (unsigned) cmd.light_id);
+                return;
+            }
+            if (queue_.size() >= max_queue_size_)
+            {
+                // Everything queued is newer; drop this failed front command rather than evicting a newer write.
+                ESP_LOGW(TAG, "Command queue full (size=%u), dropping failed command for light %u",
+                         (unsigned) queue_.size(), (unsigned) cmd.light_id);
+                return;
+            }
+            queue_.push_front(cmd);
+        }
+
+        void FastconController::finish_active_command_()
+        {
+            if (!this->active_command_pending_ || !this->active_raw_done_ || !this->active_start_done_)
+                return;
+            if (!this->active_raw_ok_ || !this->active_start_ok_)
+            {
+                // Charge once per failed advertisement, even if both completions fail.
+                ++this->active_command_.start_rejections;
+                std::lock_guard<std::mutex> lock(queue_mutex_);
+                if (!this->active_command_superseded_)
+                    this->retain_failed_command_(this->active_command_);
+                if (!this->active_raw_ok_)
+                {
+                    this->config_retry_pending_ = true;
+                    this->config_retry_at_ = millis();
+                }
+                if (!this->active_start_ok_)
+                    this->adv_state_ = AdvertiseState::IDLE;
+            }
+            else
+            {
+                // Rejection counts reset only after both completions succeed.
+                this->active_command_.start_rejections = 0;
+                if (this->active_on_sent_)
+                    this->active_on_sent_();
+            }
+            this->active_on_sent_ = {};
+            this->active_command_pending_ = false;
         }
 
         void FastconController::clear_queue()
@@ -75,6 +187,12 @@ namespace esphome
                     ESP_LOGW(TAG, "Bluetooth controller rejected the advertising data (status %d)",
                              (int) param->adv_data_raw_cmpl.status);
                 }
+                if (this->active_command_pending_)
+                {
+                    this->active_raw_done_ = true;
+                    this->active_raw_ok_ = param->adv_data_raw_cmpl.status == ESP_BT_STATUS_SUCCESS;
+                    this->finish_active_command_();
+                }
                 break;
             case ESP_GAP_BLE_ADV_START_COMPLETE_EVT:
                 if (param->adv_start_cmpl.status != ESP_BT_STATUS_SUCCESS)
@@ -83,15 +201,44 @@ namespace esphome
                              (int) param->adv_start_cmpl.status);
                 }
                 else
-                {
                     ESP_LOGV(TAG, "Bluetooth controller confirmed advertising started");
+                if (this->active_command_pending_ && !this->active_start_done_)
+                {
+                    this->active_start_done_ = true;
+                    this->active_start_ok_ = param->adv_start_cmpl.status == ESP_BT_STATUS_SUCCESS;
+                    if (!this->active_start_ok_)
+                    {
+                        this->config_retry_pending_ = true;
+                        this->config_retry_at_ = millis();
+                    }
+                    this->finish_active_command_();
                 }
                 break;
             case ESP_GAP_BLE_ADV_STOP_COMPLETE_EVT:
+                if (this->adv_state_ != AdvertiseState::STOPPING)
+                    break;
                 if (param->adv_stop_cmpl.status != ESP_BT_STATUS_SUCCESS)
                 {
                     ESP_LOGW(TAG, "Bluetooth controller failed to stop advertising (status %d)",
                              (int) param->adv_stop_cmpl.status);
+                    this->stop_attempt_at_ = millis();
+                }
+                else
+                {
+                    // The advertisement window is over, so any completions it owes are moot.
+                    // Force-finish a still-pending command so a lost raw/start event cannot
+                    // wedge the queue; the missing confirmation counts as a rejection, which
+                    // keeps repeated losses bounded by the same cap as explicit failures.
+                    if (this->active_command_pending_)
+                    {
+                        ESP_LOGW(TAG, "Advertising stopped without full completion; assuming the command did not take");
+                        this->active_raw_done_ = true;
+                        this->active_start_done_ = true;
+                        this->finish_active_command_();
+                    }
+                    this->stop_attempts_ = 0;
+                    this->adv_state_ = AdvertiseState::GAP;
+                    this->state_start_time_ = millis();
                 }
                 break;
             default:
@@ -107,7 +254,21 @@ namespace esphome
             {
             case AdvertiseState::IDLE:
             {
-                std::lock_guard<std::mutex> lock(queue_mutex_);
+                // A synchronously rejected start never reaches the stop handler. Bound
+                // its outstanding raw-set completion here instead of waiting forever.
+                if (this->active_command_pending_ && this->active_start_done_ && !this->active_start_ok_ &&
+                    now - this->state_start_time_ >= RAW_COMPLETION_TIMEOUT_MS)
+                {
+                    ESP_LOGW(TAG, "Raw advertising data completion timed out after rejected start");
+                    this->active_raw_done_ = true;
+                    this->active_raw_ok_ = false;
+                    this->finish_active_command_();
+                }
+                if (this->active_command_pending_ ||
+                    (this->config_retry_pending_ && now - this->config_retry_at_ < CONFIG_RETRY_MS))
+                    return;
+                this->config_retry_pending_ = false;
+                std::unique_lock<std::mutex> lock(queue_mutex_);
                 if (queue_.empty())
                     return;
 
@@ -126,6 +287,7 @@ namespace esphome
                     {
                         Command again = cmd;
                         again.sends_left--;
+                        again.start_rejections = 0;
                         queue_.push_back(again);
                     }
                 }
@@ -173,34 +335,83 @@ namespace esphome
                 memcpy(&adv_data_raw[adv_data_len], cmd.data.data(), cmd.data.size());
                 adv_data_len += cmd.data.size();
 
+                this->active_command_ = cmd;
+                this->active_command_pending_ = true;
+                this->active_command_superseded_ = false;
+                this->active_on_sent_ = cmd.on_sent;
+                this->active_raw_done_ = false;
+                this->active_raw_ok_ = false;
+                this->active_start_done_ = false;
+                this->active_start_ok_ = false;
                 esp_err_t err = esp_ble_gap_config_adv_data_raw(adv_data_raw, adv_data_len);
                 if (err != ESP_OK)
                 {
                     ESP_LOGW(TAG, "Error setting raw advertisement data (err=%d): %s", err, esp_err_to_name(err));
-                    return;
-                }
-
-                err = esp_ble_gap_start_advertising(&adv_params);
-                if (err != ESP_OK)
-                {
-                    ESP_LOGW(TAG, "Error starting advertisement (err=%d): %s", err, esp_err_to_name(err));
+                    this->active_command_pending_ = false;
+                    this->active_on_sent_ = {};
+                    ++cmd.start_rejections;
+                    this->retain_failed_command_(cmd);
+                    this->config_retry_pending_ = true;
+                    this->config_retry_at_ = now;
                     return;
                 }
 
                 adv_state_ = AdvertiseState::ADVERTISING;
                 state_start_time_ = now;
+                err = esp_ble_gap_start_advertising(&adv_params);
+                if (err != ESP_OK)
+                {
+                    this->config_retry_pending_ = true;
+                    this->config_retry_at_ = now;
+                    this->active_start_done_ = true;
+                    this->active_start_ok_ = false;
+                    this->adv_state_ = AdvertiseState::IDLE;
+                    ESP_LOGW(TAG, "Error starting advertisement (err=%d): %s", err, esp_err_to_name(err));
+                    lock.unlock();
+                    this->finish_active_command_();
+                    return;
+                }
+
                 ESP_LOGV(TAG, "Started advertising for light %u (%d sends left)", (unsigned) cmd.light_id, cmd.sends_left - 1);
                 break;
             }
 
             case AdvertiseState::ADVERTISING:
             {
-                if (now - state_start_time_ >= adv_duration_)
+                if (now - state_start_time_ >= this->adv_duration_)
                 {
-                    esp_ble_gap_stop_advertising();
+                    stop_attempt_at_ = now;
+                    // Count rejected requests as well as unconfirmed accepted ones.
+                    // Otherwise a synchronously rejected stop never reaches the cap.
+                    adv_state_ = AdvertiseState::STOPPING;
+                    stop_attempts_ = 1;
+                    const esp_err_t err = esp_ble_gap_stop_advertising();
+                    if (err != ESP_OK)
+                    {
+                        ESP_LOGW(TAG, "Error stopping advertisement (err=%d): %s", err, esp_err_to_name(err));
+                        break;
+                    }
+                }
+                break;
+            }
+
+            case AdvertiseState::STOPPING:
+            {
+                if (now - stop_attempt_at_ < STOP_RETRY_MS)
+                    break;
+                if (stop_attempts_ >= STOP_MAX_ATTEMPTS)
+                {
+                    ESP_LOGW(TAG, "Advertising stop unconfirmed after %u attempts; assuming idle", (unsigned) stop_attempts_);
                     adv_state_ = AdvertiseState::GAP;
                     state_start_time_ = now;
-                    ESP_LOGV(TAG, "Stopped advertising, entering gap period");
+                    break;
+                }
+                stop_attempt_at_ = now;
+                ++stop_attempts_;
+                const esp_err_t err = esp_ble_gap_stop_advertising();
+                if (err != ESP_OK)
+                {
+                    ESP_LOGW(TAG, "Error stopping advertisement (err=%d): %s", err, esp_err_to_name(err));
                 }
                 break;
             }
@@ -364,6 +575,10 @@ namespace esphome
         void FastconController::drop_queued_(const std::vector<uint8_t> &light_ids, std::initializer_list<uint32_t> keys)
         {
             std::lock_guard<std::mutex> lock(queue_mutex_);
+            if (active_command_pending_ &&
+                (std::find(keys.begin(), keys.end(), active_command_.light_id) != keys.end() ||
+                 std::find(light_ids.begin(), light_ids.end(), active_command_.light_id) != light_ids.end()))
+                active_command_superseded_ = true;
             queue_.erase(std::remove_if(queue_.begin(), queue_.end(),
                                         [&](const Command &c)
                                         {
@@ -377,8 +592,8 @@ namespace esphome
         // (package_broadcast_control, package_groupId_scene_control, package_device_groupId). All use
         // command type 5 and the same packet format as single control; only the inner payload differs.
 
-        void FastconController::send_group(uint8_t group_id, const std::vector<uint8_t> &light_data,
-                                           const std::vector<uint8_t> &member_light_ids)
+        bool FastconController::send_group(uint8_t group_id, const std::vector<uint8_t> &light_data,
+                                           const std::vector<uint8_t> &member_light_ids, std::function<void()> on_sent)
         {
             // inner: ((len+3)<<4)|3, device type 0xA82A (lights, little-endian), group id, light data
             std::vector<uint8_t> inner(12, 0);
@@ -393,14 +608,15 @@ namespace esphome
             // repeats), so an older single-bulb command can't go out after it and undo it. Likewise a
             // pending "on" from starting an effect on this group, which would follow this command.
             drop_queued_(member_light_ids, {GROUP_ON_QUEUE_KEY + group_id});
-            queueCommand(GROUP_QUEUE_KEY + group_id, generate_command(5, 0, inner, true));
+            return queueCommand(GROUP_QUEUE_KEY + group_id, generate_command(5, 0, inner, true),
+                                std::move(on_sent), member_light_ids, light_data.size() == 6);
         }
 
-        void FastconController::send_group_scene(uint8_t group_id, bool flash, uint8_t speed, std::vector<uint8_t> steps,
+        bool FastconController::send_group_scene(uint8_t group_id, bool flash, uint8_t speed, std::vector<uint8_t> steps,
                                                  const std::vector<uint8_t> &member_light_ids)
         {
             if (steps.empty())
-                return;
+                return false;
             if (steps.size() > 9)
                 steps.resize(9);
             const int s = std::clamp(static_cast<int>(speed), 1, 100);
@@ -431,9 +647,25 @@ namespace esphome
             // Clear this group's slots before queueing, so the "on" always goes out ahead of the effect
             // (a pending steady command would otherwise be replaced in place, ahead of a newly queued
             // "on"). With round-robin repeats the effect is still the last thing sent.
-            drop_queued_(member_light_ids, {GROUP_QUEUE_KEY + group_id, GROUP_ON_QUEUE_KEY + group_id});
-            queueCommand(GROUP_ON_QUEUE_KEY + group_id, generate_command(5, 0, on, true));
-            queueCommand(GROUP_QUEUE_KEY + group_id, generate_command(5, 0, inner, true));
+            auto on_data = generate_command(5, 0, on, true);
+            auto scene_data = generate_command(5, 0, inner, true);
+            std::lock_guard<std::mutex> lock(queue_mutex_);
+            const auto superseded = [&](const Command &c) {
+                return c.light_id == GROUP_QUEUE_KEY + group_id || c.light_id == GROUP_ON_QUEUE_KEY + group_id ||
+                       std::find(member_light_ids.begin(), member_light_ids.end(), c.light_id) != member_light_ids.end();
+            };
+            const auto retained = queue_.size() - std::count_if(queue_.begin(), queue_.end(), superseded);
+            if (max_queue_size_ < 2 || retained > max_queue_size_ - 2)
+            {
+                ESP_LOGW(TAG, "Command queue full, dropping group %u effect", group_id);
+                return false;
+            }
+            if (active_command_pending_ && superseded(active_command_))
+                active_command_superseded_ = true;
+            queue_.erase(std::remove_if(queue_.begin(), queue_.end(), superseded), queue_.end());
+            queue_.push_back(Command{GROUP_ON_QUEUE_KEY + group_id, std::move(on_data), repeat_count_, {}, ++next_generation_});
+            queue_.push_back(Command{GROUP_QUEUE_KEY + group_id, std::move(scene_data), repeat_count_, {}, ++next_generation_});
+            return true;
         }
 
         void FastconController::send_set_group(uint8_t light_id, uint8_t group_id)

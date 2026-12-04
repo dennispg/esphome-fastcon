@@ -1,6 +1,9 @@
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <deque>
+#include <functional>
 #include <initializer_list>
 #include <mutex>
 #include <vector>
@@ -30,8 +33,14 @@ namespace esphome
             std::vector<uint8_t> get_light_data(const light::LightColorValues &values);
             std::vector<uint8_t> single_control(uint32_t addr, const std::vector<uint8_t> &light_data);
 
-            void queueCommand(uint32_t light_id_, const std::vector<uint8_t> &data);
+            bool queueCommand(uint32_t light_id_, const std::vector<uint8_t> &data,
+                              std::function<void()> on_sent = {},
+                              const std::vector<uint8_t> &member_light_ids = {}, bool changes_color = true);
 
+            // Only pending full-color commands whose targets overlap this bulb/group
+            // invalidate its baseline. Group 0 always overlaps every light.
+            bool color_in_flight(uint8_t id, bool is_group = false,
+                                 const std::vector<uint8_t> &member_light_ids = {}) const;
             void clear_queue();
             bool is_queue_empty() const
             {
@@ -74,14 +83,14 @@ namespace esphome
             // One broadcast that every bulb in the group obeys (group 0 is the app's "All" group).
             // light_data is the same 1- or 6-byte light data as for single control. Commands still
             // queued for member_light_ids are dropped, since the group command supersedes them.
-            void send_group(uint8_t group_id, const std::vector<uint8_t> &light_data,
-                            const std::vector<uint8_t> &member_light_ids);
+            bool send_group(uint8_t group_id, const std::vector<uint8_t> &light_data,
+                            const std::vector<uint8_t> &member_light_ids, std::function<void()> on_sent = {});
             // Start one of the bulbs' built-in effects on a group; the bulbs then run it by themselves.
             // flash jumps between the steps, otherwise they fade. speed is 1-100, higher is faster.
             // steps: up to 9, each a bit set of 0x01 blue, 0x02 red, 0x04 green, 0x08 warm white,
             // 0x10 cold white (0x00 is off). An "on" for the group goes out first, so it also starts from off.
             // Like send_group, commands still queued for member_light_ids are dropped.
-            void send_group_scene(uint8_t group_id, bool flash, uint8_t speed, std::vector<uint8_t> steps,
+            bool send_group_scene(uint8_t group_id, bool flash, uint8_t speed, std::vector<uint8_t> steps,
                                   const std::vector<uint8_t> &member_light_ids = {});
             // Store a group number in one bulb (kept by the bulb; 0 removes it from its group)
             void send_set_group(uint8_t light_id, uint8_t group_id);
@@ -96,14 +105,37 @@ namespace esphome
             void assign_all_members();
 
         protected:
-            // One pending command per light. A newer command for the same light
-            // replaces the older one in place, so stale states never queue up behind each other.
+            // One pending command per light, replaced in place for fair transitions.
+            // Group keys instead move to the tail to preserve overlapping group order.
             struct Command
             {
                 uint32_t light_id;
                 std::vector<uint8_t> data;
                 uint8_t sends_left;
+                std::function<void()> on_sent{};
+                uint64_t generation{0};
+                uint8_t start_rejections{0};
+                std::vector<uint8_t> member_light_ids{};
+                // Short group ON callbacks remember brightness, not a new color.
+                bool changes_color{true};
             };
+            static constexpr uint8_t MAX_START_REJECTIONS = 3;
+
+            void retain_failed_command_(const Command &cmd); // queue_mutex_ held
+            void finish_active_command_();
+            bool active_raw_done_{false};
+            bool active_raw_ok_{false};
+            bool active_start_done_{false};
+            bool active_start_ok_{false};
+            bool config_retry_pending_{false};
+            uint32_t config_retry_at_{0};
+            static constexpr uint32_t CONFIG_RETRY_MS = 250;
+            static constexpr uint32_t RAW_COMPLETION_TIMEOUT_MS = 1000;
+            uint64_t next_generation_{0};
+            Command active_command_{};
+            bool active_command_pending_{false};
+            bool active_command_superseded_{false};
+            std::function<void()> active_on_sent_;
 
             std::deque<Command> queue_;
             mutable std::mutex queue_mutex_;
@@ -124,11 +156,17 @@ namespace esphome
             {
                 IDLE,
                 ADVERTISING,
+                STOPPING,
                 GAP
             };
 
             AdvertiseState adv_state_{AdvertiseState::IDLE};
             uint32_t state_start_time_{0};
+            // Pace rejected requests and watchdog retries; permit late completions before giving up.
+            static constexpr uint32_t STOP_RETRY_MS = 250;
+            static constexpr uint8_t STOP_MAX_ATTEMPTS = 24;
+            uint32_t stop_attempt_at_{0};
+            uint8_t stop_attempts_{0};
 
             // Protocol implementation
             std::vector<uint8_t> generate_command(uint8_t n, uint32_t light_id_, const std::vector<uint8_t> &data, bool forward = true);
