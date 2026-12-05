@@ -1,0 +1,19 @@
+set_group:
+  target:
+    entity:
+      integration: fastcon
+      domain: light
+  fields:
+    group_id:
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 255
+          mode: box
+
+assign_members:
+  target:
+    entity:
+      integration: fastcon
+      domain: light

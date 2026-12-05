@@ -278,6 +278,13 @@ def test_every_error_and_abort_reason_has_a_text() -> None:
                 and node.func.attr == "_error"
             ):
                 exception_keys |= _strings(node.args[0])
+            elif (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "_t"
+            ):
+                # Words the flows put into their forms
+                exception_keys |= {f"text_{name}" for name in _strings(node.args[0])}
 
     sections = [texts["config"], texts["options"]]
     sections += texts["config_subentries"].values()
@@ -292,6 +299,7 @@ def test_every_error_and_abort_reason_has_a_text() -> None:
     assert describe_errors - set(texts["config"]["error"]) == set()
     assert describe_errors - set(texts["options"]["abort"]) == set()
     assert len(exception_keys) > 5
-    assert exception_keys - set(texts["exceptions"]) == set()
+    # Repair issues are named the same way
+    assert exception_keys - set(texts["exceptions"]) - set(texts["issues"]) == set()
     # The texts of flow steps the code no longer has would be dead weight too
     assert set(texts["exceptions"]) - exception_keys == set()

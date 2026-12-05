@@ -10,9 +10,10 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
 
-from .bridge import FastconBridge, outdated_issue_id
+from .bridge import FastconBridge, missing_issue_id, outdated_issue_id
 from .const import (
     CONF_BRIDGE,
     CONF_GROUP_ID,
@@ -73,6 +74,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: FastconConfigEntry) -> b
     # Lights and groups are subentries: adding, changing or removing one reloads the mesh
     entry.async_on_unload(entry.add_update_listener(_async_reload))
 
+    # Each light and group shows as reached through the bridge's ESPHome device
+    if (via := bridge.device_id) is not None:
+        devices = dr.async_get(hass)
+        for device in dr.async_entries_for_config_entry(devices, entry.entry_id):
+            if device.via_device_id != via:
+                devices.async_update_device(device.id, via_device_id=via)
+
     state = _state(hass, entry)
     before, state.groups = state.groups, _numbered_groups(entry)
     if before is not None:
@@ -125,6 +133,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: FastconConfigEntry) -> 
 async def async_remove_entry(hass: HomeAssistant, entry: FastconConfigEntry) -> None:
     hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
     ir.async_delete_issue(hass, DOMAIN, outdated_issue_id(entry.entry_id))
+    ir.async_delete_issue(hass, DOMAIN, missing_issue_id(entry.entry_id))
 
 
 async def _async_reload(hass: HomeAssistant, entry: FastconConfigEntry) -> None:

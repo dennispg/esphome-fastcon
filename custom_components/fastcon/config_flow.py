@@ -23,6 +23,7 @@ from homeassistant.config_entries import (
 from homeassistant.const import CONF_NAME
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import translation
 from homeassistant.helpers.selector import (
     FileSelector,
     FileSelectorConfig,
@@ -124,10 +125,88 @@ def _given_twice(user_input: dict[str, Any]) -> bool:
     )
 
 
-def _skipped_text(skipped: list[str]) -> str:
-    if not skipped:
-        return ""
-    return "\n\nLeft out: " + "; ".join(skipped) + "."
+class _Texts:
+    """The words the forms are filled in with, in Home Assistant's language.
+
+    They are kept with the integration's exception messages, as text_<name>, since
+    translation files have no place for text that code puts into a form.
+    """
+
+    hass: HomeAssistant
+    _texts: dict[str, str] | None = None
+
+    async def _async_load_texts(self) -> None:
+        if self._texts is None:
+            language = self.hass.config.language
+            self._texts = {
+                **await translation.async_get_translations(
+                    self.hass, language, "exceptions", [DOMAIN]
+                ),
+                **await translation.async_get_translations(
+                    self.hass, language, "selector", [DOMAIN]
+                ),
+            }
+
+    def _t(self, name: str, /, **placeholders: Any) -> str:
+        text = (self._texts or {}).get(
+            f"component.{DOMAIN}.exceptions.text_{name}.message", name
+        )
+        for key, value in placeholders.items():
+            text = text.replace(f"{{{key}}}", str(value))
+        return text
+
+    def _kind_name(self, kind: str) -> str:
+        return (self._texts or {}).get(
+            f"component.{DOMAIN}.selector.kind.options.{kind}", kind
+        )
+
+    def _skipped_text(self, skipped: list[str]) -> str:
+        if not skipped:
+            return ""
+        return self._t("left_out", items="; ".join(skipped))
+
+    def _changes(
+        self,
+        subentry: ConfigSubentry,
+        title: str,
+        data: dict[str, Any],
+        has_effects: bool,
+    ) -> tuple[str, dict[str, Any], list[str]]:
+        """What reading a light or group again would change: (title, data, in words)."""
+        changed: list[str] = []
+        new_data = dict(subentry.data)
+        # A name the source made up for want of one is no reason to rename anything
+        made_up = (
+            f"Light {data.get(CONF_LIGHT_ID)}",
+            f"Group {data.get(CONF_GROUP_ID)}",
+            "All",
+        )
+        if title != subentry.title and title not in made_up:
+            changed.append(self._t("change_name", name=title))
+        else:
+            title = subentry.title
+        if data[CONF_KIND] != subentry.data.get(CONF_KIND):
+            new_data[CONF_KIND] = data[CONF_KIND]
+            changed.append(
+                self._t("change_type", type=self._kind_name(data[CONF_KIND]))
+            )
+        if subentry.subentry_type == SUBENTRY_GROUP:
+            if data[CONF_MEMBERS] != list(subentry.data.get(CONF_MEMBERS, [])):
+                new_data[CONF_MEMBERS] = data[CONF_MEMBERS]
+                members = ", ".join(str(member) for member in data[CONF_MEMBERS])
+                changed.append(
+                    self._t("change_members", members=members or self._t("none"))
+                )
+            # A source that doesn't know the effects leaves them as they are
+            if has_effects and data[CONF_EFFECTS] != list(
+                subentry.data.get(CONF_EFFECTS, [])
+            ):
+                new_data[CONF_EFFECTS] = data[CONF_EFFECTS]
+                names = ", ".join(effect["name"] for effect in data[CONF_EFFECTS])
+                changed.append(
+                    self._t("change_effects", effects=names or self._t("none"))
+                )
+        return title, new_data, changed
 
 
 # The errors of asking a bridge for its lights that the forms have a text for
@@ -146,16 +225,7 @@ def _describe_error(err: HomeAssistantError) -> str:
     return "bridge_unavailable"
 
 
-_KIND_NAMES = {
-    "rgb_cct": "color, with warm and cold white",
-    "rgb_white": "color, with a single white",
-    "rgb": "color only",
-    "cct": "warm and cold white",
-    "white": "single white",
-}
-
-
-class FastconConfigFlow(ConfigFlow, domain=DOMAIN):
+class FastconConfigFlow(_Texts, ConfigFlow, domain=DOMAIN):
     """Set up a mesh: which ESPHome device sends for it, and its key."""
 
     VERSION = 1
@@ -215,6 +285,7 @@ class FastconConfigFlow(ConfigFlow, domain=DOMAIN):
         self, step_id: str, user_input: dict[str, Any] | None
     ) -> ConfigFlowResult:
         entry = self._get_reconfigure_entry() if step_id == "reconfigure" else None
+        await self._async_load_texts()
 
         bridges = bridge_names(self.hass)
         # A bridge that is offline right now can still be kept
@@ -286,9 +357,9 @@ class FastconConfigFlow(ConfigFlow, domain=DOMAIN):
                 if entry is not None:
                     # A title the user gave the mesh is kept. The entry's update
                     # listener reloads it.
-                    if entry.title == _title(entry.data):
+                    if entry.title.startswith(_title(entry.data)):
                         return self.async_update_and_abort(
-                            entry, title=_title(data), data=data
+                            entry, title=self._free_title(data, entry), data=data
                         )
                     return self.async_update_and_abort(entry, data=data)
                 self._async_abort_entries_match({CONF_MESH_KEY: mesh_key})
@@ -338,14 +409,26 @@ class FastconConfigFlow(ConfigFlow, domain=DOMAIN):
             description_placeholders={
                 "lights": str(len(described.lights)),
                 "groups": str(len(described.groups)),
-                "skipped": _skipped_text(self._new_skipped),
+                "skipped": self._skipped_text(self._new_skipped),
             },
         )
+
+    def _free_title(self, data: Any, entry: ConfigEntry | None = None) -> str:
+        """A title that tells this mesh from the others on the same bridge."""
+        taken = {
+            other.title for other in self._async_current_entries() if other is not entry
+        }
+        title = _title(data)
+        number = 2
+        while title in taken:
+            title = f"{_title(data)} {number}"
+            number += 1
+        return title
 
     def _create_mesh(self) -> ConfigFlowResult:
         described = self._new_described
         return self.async_create_entry(
-            title=_title(self._new_data),
+            title=self._free_title(self._new_data),
             data=self._new_data,
             subentries=_subentries(described) if described else None,
         )
@@ -386,41 +469,7 @@ def _light_ids(entry: ConfigEntry) -> set[int]:
     }
 
 
-def _changes(
-    subentry: ConfigSubentry, title: str, data: dict[str, Any], has_effects: bool
-) -> tuple[str, dict[str, Any], list[str]]:
-    """What reading a light or group again would change: (title, data, in words)."""
-    changed: list[str] = []
-    new_data = dict(subentry.data)
-    # A name the source made up for want of one is no reason to rename anything
-    made_up = (
-        f"Light {data.get(CONF_LIGHT_ID)}",
-        f"Group {data.get(CONF_GROUP_ID)}",
-        "All",
-    )
-    if title != subentry.title and title not in made_up:
-        changed.append(f'name "{title}"')
-    else:
-        title = subentry.title
-    if data[CONF_KIND] != subentry.data.get(CONF_KIND):
-        new_data[CONF_KIND] = data[CONF_KIND]
-        changed.append(f"type {_KIND_NAMES.get(data[CONF_KIND], data[CONF_KIND])}")
-    if subentry.subentry_type == SUBENTRY_GROUP:
-        if data[CONF_MEMBERS] != list(subentry.data.get(CONF_MEMBERS, [])):
-            new_data[CONF_MEMBERS] = data[CONF_MEMBERS]
-            members = ", ".join(str(member) for member in data[CONF_MEMBERS])
-            changed.append(f"members {members or 'none'}")
-        # A source that doesn't know the effects leaves them as they are
-        if has_effects and data[CONF_EFFECTS] != list(
-            subentry.data.get(CONF_EFFECTS, [])
-        ):
-            new_data[CONF_EFFECTS] = data[CONF_EFFECTS]
-            names = ", ".join(effect["name"] for effect in data[CONF_EFFECTS])
-            changed.append(f"effects {names or 'none'}")
-    return title, new_data, changed
-
-
-class FastconOptionsFlow(OptionsFlow):
+class FastconOptionsFlow(_Texts, OptionsFlow):
     """The mesh's Configure button: things that add several lights at once."""
 
     def __init__(self) -> None:
@@ -447,6 +496,7 @@ class FastconOptionsFlow(OptionsFlow):
         # doesn't have
         if self.config_entry.state is not ConfigEntryState.LOADED:
             return self.async_abort(reason="not_loaded")
+        await self._async_load_texts()
         return self.async_show_menu(
             step_id="init", menu_options=["pair", "replace", "import", "app_export"]
         )
@@ -560,7 +610,7 @@ class FastconOptionsFlow(OptionsFlow):
                             {CONF_LIGHT_ID: bulb.light_id, CONF_KIND: bulb.kind}
                         ),
                         subentry_type=SUBENTRY_LIGHT,
-                        title=f"Light {bulb.light_id}",
+                        title=self._t("light_title", light_id=bulb.light_id),
                         unique_id=str(bulb.light_id),
                     ),
                 )
@@ -570,23 +620,20 @@ class FastconOptionsFlow(OptionsFlow):
         def label(bulb: FoundBulb) -> str:
             notes = [bulb.mac]
             if not bulb.kind_known:
-                notes.append(f"unknown type {bulb.identity.device_type}")
+                notes.append(
+                    self._t("bulb_unknown_type", type=bulb.identity.device_type)
+                )
             if not bulb.confirmed:
-                notes.append("no answer")
-            return f"Light {bulb.light_id} ({', '.join(notes)})"
+                notes.append(self._t("bulb_no_answer"))
+            title = self._t("light_title", light_id=bulb.light_id)
+            return f"{title} ({', '.join(notes)})"
 
         other_mesh = self._session.other_mesh_count if self._session else 0
         other_mesh_note = ""
         if other_mesh == 1:
-            other_mesh_note = (
-                "\n\nOne other bulb answered that belongs to another mesh. "
-                "It was left alone; reset a bulb to pair it here."
-            )
+            other_mesh_note = self._t("other_mesh_one")
         elif other_mesh:
-            other_mesh_note = (
-                f"\n\n{other_mesh} other bulbs answered that belong to another mesh. "
-                "They were left alone; reset a bulb to pair it here."
-            )
+            other_mesh_note = self._t("other_mesh_many", count=other_mesh)
         confirmed = [str(bulb.light_id) for bulb in self._found if bulb.confirmed]
         schema = vol.Schema(
             {
@@ -726,11 +773,8 @@ class FastconOptionsFlow(OptionsFlow):
                         subentry.title,
                         err,
                     )
-                    return (
-                        f" It could not be put back in {subentry.title}: press that "
-                        'group\'s "Assign members" button.'
-                    )
-                return f" It was put back in {subentry.title}."
+                    return self._t("group_not_restored", group=subentry.title)
+                return self._t("group_restored", group=subentry.title)
         return ""
 
     async def async_step_import(
@@ -815,14 +859,14 @@ class FastconOptionsFlow(OptionsFlow):
         self._importable = {}
         self._updatable = {}
         self._unchanged = 0
-        self._skipped = _skipped_text(skipped)
+        self._skipped = self._skipped_text(skipped)
         for item in _described_subentries(described):
             subentry_type, unique_id, title, data = item
             if unique_id not in existing:
                 self._importable[unique_id] = item
                 continue
             subentry_id, subentry = existing[unique_id]
-            title, new_data, changed = _changes(
+            title, new_data, changed = self._changes(
                 subentry, title, data, described.has_effects
             )
             if changed:
@@ -843,8 +887,8 @@ class FastconOptionsFlow(OptionsFlow):
 
         def number(unique_id: str, data: dict[str, Any]) -> str:
             if unique_id.startswith("group_"):
-                return f"group {data[CONF_GROUP_ID]}"
-            return f"light {data[CONF_LIGHT_ID]}"
+                return self._t("group_number", group_id=data[CONF_GROUP_ID])
+            return self._t("light_number", light_id=data[CONF_LIGHT_ID])
 
         fields: dict[Any, Any] = {}
         if self._importable:
@@ -891,10 +935,7 @@ class FastconOptionsFlow(OptionsFlow):
 
         notes = self._skipped
         if self._unchanged:
-            notes += (
-                f"\n\n{self._unchanged} more are in Home Assistant already, "
-                "the same as here."
-            )
+            notes += self._t("unchanged", count=self._unchanged)
         return self.async_show_form(
             step_id=step_id,
             data_schema=vol.Schema(fields),

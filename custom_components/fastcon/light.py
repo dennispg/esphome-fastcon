@@ -2,23 +2,29 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
+import voluptuous as vol
 from homeassistant.components.light import (
     ATTR_BRIGHTNESS,
     ATTR_COLOR_TEMP_KELVIN,
     ATTR_EFFECT,
+    ATTR_FLASH,
     ATTR_RGB_COLOR,
+    ATTR_TRANSITION,
     ATTR_WHITE,
     EFFECT_OFF,
+    FLASH_LONG,
     ColorMode,
     LightEntity,
     LightEntityFeature,
 )
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import entity_platform
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
@@ -56,7 +62,8 @@ _WHITE = bytes((0, 0, 0, 0x7F, 0x7F))
 _OFF = bytes((0x00,))
 
 _COLOR_MODES: dict[str, set[ColorMode]] = {
-    KIND_RGB_CCT: {ColorMode.RGB, ColorMode.COLOR_TEMP},
+    # White is the bulb's own white, as the app sends it, next to the adjustable one
+    KIND_RGB_CCT: {ColorMode.RGB, ColorMode.COLOR_TEMP, ColorMode.WHITE},
     KIND_RGB_WHITE: {ColorMode.RGB, ColorMode.WHITE},
     KIND_RGB: {ColorMode.RGB},
     KIND_CCT: {ColorMode.COLOR_TEMP},
@@ -79,6 +86,26 @@ _DEFAULT_COLOR_MODE: dict[str, ColorMode] = {
 }
 
 
+# A fade is sent as a run of commands this far apart, and at most this many
+_FADE_INTERVAL = 0.25
+_FADE_MAX_STEPS = 50
+# How long a flash shows, as the ESPHome lights do it
+_FLASH_SHORT_SECONDS = 2.0
+_FLASH_LONG_SECONDS = 10.0
+
+SERVICE_SET_GROUP = "set_group"
+SERVICE_ASSIGN_MEMBERS = "assign_members"
+ATTR_GROUP_ID = "group_id"
+
+_MODELS = {
+    KIND_RGB_CCT: "Color bulb with warm and cold white",
+    KIND_RGB_WHITE: "Color bulb with a single white",
+    KIND_RGB: "Color bulb",
+    KIND_CCT: "Warm and cold white bulb",
+    KIND_WHITE: "White bulb",
+}
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: FastconConfigEntry,
@@ -94,6 +121,20 @@ async def async_setup_entry(
             continue
         async_add_entities([entity], config_subentry_id=subentry_id)
 
+    platform = entity_platform.async_get_current_platform()
+    platform.async_register_entity_service(
+        SERVICE_SET_GROUP,
+        {
+            vol.Required(ATTR_GROUP_ID): vol.All(
+                vol.Coerce(int), vol.Range(min=0, max=255)
+            )
+        },
+        "async_set_group",
+    )
+    platform.async_register_entity_service(
+        SERVICE_ASSIGN_MEMBERS, None, "async_assign_members"
+    )
+
 
 def subentry_device_info(subentry: ConfigSubentry) -> DeviceInfo:
     """The device of a light or group. Its identity doesn't depend on its number."""
@@ -101,6 +142,9 @@ def subentry_device_info(subentry: ConfigSubentry) -> DeviceInfo:
         identifiers={(DOMAIN, subentry.subentry_id)},
         name=subentry.title,
         manufacturer="FastCon",
+        model="Group"
+        if subentry.subentry_type == SUBENTRY_GROUP
+        else _MODELS.get(subentry.data.get(CONF_KIND, ""), None),
     )
 
 
@@ -142,6 +186,7 @@ class FastconLight(LightEntity, RestoreEntity):
     _attr_has_entity_name = True
     _attr_name = None
     _attr_should_poll = False
+    _attr_supported_features = LightEntityFeature.TRANSITION | LightEntityFeature.FLASH
     _attr_min_color_temp_kelvin = MIN_KELVIN
     _attr_max_color_temp_kelvin = MAX_KELVIN
 
@@ -161,6 +206,8 @@ class FastconLight(LightEntity, RestoreEntity):
         # Brightness and color the bulb is believed to show (the 6 light data bytes
         # without the on/off bit), or None when that isn't known
         self._shown: bytes | None = None
+        # A fade or flash that is still sending
+        self._task: asyncio.Task[None] | None = None
 
     @property
     def available(self) -> bool:
@@ -261,11 +308,88 @@ class FastconLight(LightEntity, RestoreEntity):
     async def _async_send(self, light_data: bytes) -> None:
         await self._bridge.async_send_light(self._light_id, light_data)
 
+    async def async_will_remove_from_hass(self) -> None:
+        self._stop_task()
+
+    @callback
+    def _stop_task(self) -> None:
+        """Stop a fade or flash where it is. The next command takes over."""
+        if self._task is not None:
+            self._task.cancel()
+            self._task = None
+
+    @callback
+    def _run(self, coro: Any) -> None:
+        async def run() -> None:
+            try:
+                await coro
+            except HomeAssistantError as err:
+                _LOGGER.debug("%s: stopped part way: %s", self.entity_id, err)
+
+        self._task = self.hass.async_create_background_task(
+            run(), f"fastcon {self.entity_id}"
+        )
+
+    def _fade(self, target: bytes, seconds: float, to_off: bool) -> list[bytes]:
+        """The light data of each step from what the bulb shows to target.
+
+        Empty when there is nothing to fade from: the color it shows isn't known.
+        """
+        if self._attr_is_on and self._shown is not None and len(self._shown) == 6:
+            start = self._shown
+        elif not self._attr_is_on and not to_off:
+            # From off: the target's color, from its dimmest
+            start = bytes((1,)) + target[1:]
+        else:
+            return []
+        if start == target:
+            return []
+        count = max(1, min(_FADE_MAX_STEPS, round(seconds / _FADE_INTERVAL)))
+        steps = []
+        for index in range(1, count + 1):
+            mixed = bytearray(
+                round(a + (b - a) * index / count) for a, b in zip(start, target)
+            )
+            mixed[0] = max(1, mixed[0])
+            if not steps or steps[-1] != bytes(mixed):
+                steps.append(bytes(mixed))
+        return steps
+
+    async def _async_send_steps(self, steps: list[bytes], seconds: float) -> None:
+        """Send the rest of a fade, spread over the time it has."""
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        for index, step in enumerate(steps, start=1):
+            await asyncio.sleep(
+                max(0, started + seconds * index / len(steps) - loop.time())
+            )
+            await self._async_send(step)
+            if len(step) > 1:
+                self._shown = bytes((step[0] & 0x7F,)) + step[1:]
+
+    async def _async_flash(
+        self, seconds: float, back: bytes, shown: bytes | None
+    ) -> None:
+        await asyncio.sleep(seconds)
+        await self._async_send(back)
+        if len(back) > 1:
+            self._shown = shown
+
+    async def async_set_group(self, group_id: int) -> None:
+        """Store a group number in this bulb (0 takes it out of its group)."""
+        await self._bridge.async_send_set_group(self._light_id, group_id)
+
+    async def async_assign_members(self) -> None:
+        raise ServiceValidationError(
+            translation_domain=DOMAIN, translation_key="not_a_group"
+        )
+
     @callback
     def _async_sent(self, light_data: bytes) -> None:
         """A command has gone out and the entity shows its result."""
 
     async def async_turn_on(self, **kwargs: Any) -> None:
+        self._stop_task()
         # Worked out apart from the entity, which only changes once the command has
         # gone out. Another command may be on its way at the same time.
         values = self._stored()
@@ -299,6 +423,39 @@ class FastconLight(LightEntity, RestoreEntity):
         else:
             light_data = bytes((0x80 | level,)) + shown[1:]
 
+        if (flash := kwargs.get(ATTR_FLASH)) is not None:
+            # Shown for a while, then back to what the entity shows, which stays as it is
+            if not self._attr_is_on:
+                back = _OFF
+            elif self._shown is not None:
+                back = bytes((0x80 | self._shown[0],)) + self._shown[1:]
+            else:
+                back = bytes((0x80 | brightness_byte(self._attr_brightness or 255),))
+            await self._async_send(light_data)
+            # What the bulb shows meanwhile isn't what the entity remembers, so a
+            # command that cuts the flash short goes out in full
+            before, self._shown = self._shown, None
+            self._run(
+                self._async_flash(
+                    _FLASH_LONG_SECONDS
+                    if flash == FLASH_LONG
+                    else _FLASH_SHORT_SECONDS,
+                    back,
+                    before,
+                )
+            )
+            return
+
+        steps: list[bytes] = []
+        seconds = kwargs.get(ATTR_TRANSITION) or 0
+        if seconds > 0 and len(light_data) > 1 and shown is not None:
+            steps = [
+                bytes((0x80 | step[0],)) + step[1:]
+                for step in self._fade(shown, seconds, to_off=False)
+            ]
+        if steps:
+            light_data = steps.pop(0)
+
         # If this fails nothing went out, and the entity keeps showing what it showed
         await self._async_send(light_data)
 
@@ -307,16 +464,34 @@ class FastconLight(LightEntity, RestoreEntity):
         self._attr_rgb_color = values["rgb_color"]
         self._attr_color_temp_kelvin = values["color_temp_kelvin"]
         if len(light_data) > 1:
-            self._shown = shown
+            self._shown = bytes((light_data[0] & 0x7F,)) + light_data[1:]
         self._attr_is_on = True
-        self._async_sent(light_data)
+        # The entity shows where the fade is going; the bulb gets there step by step
+        self._async_sent(steps[-1] if steps else light_data)
         self.async_write_ha_state()
+        if steps:
+            self._run(self._async_send_steps(steps, seconds))
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self._async_send(_OFF)
+        self._stop_task()
+        steps: list[bytes] = []
+        seconds = kwargs.get(ATTR_TRANSITION) or 0
+        if seconds > 0 and self._attr_is_on and self._shown is not None:
+            dimmest = bytes((1,)) + self._shown[1:]
+            steps = [
+                bytes((0x80 | step[0],)) + step[1:]
+                for step in self._fade(dimmest, seconds, to_off=True)
+            ]
+        first = steps.pop(0) if steps else _OFF
+        await self._async_send(first)
+        if len(first) > 1:
+            self._shown = bytes((first[0] & 0x7F,)) + first[1:]
         self._attr_is_on = False
         self._async_sent(_OFF)
         self.async_write_ha_state()
+        if first != _OFF:
+            # Dimmed down step by step, and switched off at the end
+            self._run(self._async_send_steps([*steps, _OFF], seconds))
 
     @callback
     def async_mirror(self, group: FastconLight, light_data: bytes) -> None:
@@ -360,7 +535,7 @@ class FastconGroup(FastconLight):
             effect["name"]: effect for effect in subentry.data.get(CONF_EFFECTS, [])
         }
         if self._effects:
-            self._attr_supported_features = LightEntityFeature.EFFECT
+            self._attr_supported_features |= LightEntityFeature.EFFECT
             self._attr_effect_list = [EFFECT_OFF, *self._effects]
             self._attr_effect = EFFECT_OFF
 
@@ -403,10 +578,27 @@ class FastconGroup(FastconLight):
         # The short command doesn't end an effect either
         return super()._needs_full_command(kwargs) or self._effect_running()
 
+    async def async_set_group(self, group_id: int) -> None:
+        raise ServiceValidationError(
+            translation_domain=DOMAIN, translation_key="not_a_single_light"
+        )
+
+    async def async_assign_members(self) -> None:
+        """Write this group's number into each of its member bulbs."""
+        members = [member for member in self._members if member in self._bridge.lights]
+        if self._group_id == 0 or not members:
+            # Group 0 reaches every bulb as it is
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="nothing_to_assign"
+            )
+        for light_id in members:
+            await self._bridge.async_send_set_group(light_id, self._group_id)
+
     def _effect_running(self) -> bool:
         return self._attr_effect in self._effects
 
     async def _async_start_effect(self, name: str) -> None:
+        self._stop_task()
         effect = self._effects[name]
         await self._bridge.async_send_scene(
             self._group_id,

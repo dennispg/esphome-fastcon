@@ -318,7 +318,7 @@ async def test_import_offers_to_change_what_differs(
     options = result["data_schema"].schema[update].config["options"]
     assert options == [
         # "Light 2" is the bridge's name for it too, but only for want of a better
-        {"value": "2", "label": "Mine (light 2): type color, with a single white"},
+        {"value": "2", "label": "Mine (light 2): type Color, with a single white"},
         {
             "value": "group_1",
             "label": "Room (group 1): members 1, 2, effects Red Flash, Rainbow Fade",

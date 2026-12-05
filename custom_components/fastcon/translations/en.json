@@ -318,12 +318,96 @@
     },
     "describe_incomplete": {
       "message": "Part of the answer of {bridge} got lost, twice. Try again."
+    },
+    "not_a_group": {
+      "message": "This action is for a FastCon group, and this light is a single bulb."
+    },
+    "not_a_single_light": {
+      "message": "This action is for a single FastCon bulb, and this light is a group."
+    },
+    "nothing_to_assign": {
+      "message": "This group has nothing to write into bulbs: it is group 0, which every bulb obeys, or it has no members."
+    },
+    "text_left_out": {
+      "message": "\n\nLeft out: {items}."
+    },
+    "text_unchanged": {
+      "message": "\n\n{count} more are in Home Assistant already, the same as here."
+    },
+    "text_other_mesh_one": {
+      "message": "\n\nOne other bulb answered that belongs to another mesh. It was left alone; reset a bulb to pair it here."
+    },
+    "text_other_mesh_many": {
+      "message": "\n\n{count} other bulbs answered that belong to another mesh. They were left alone; reset a bulb to pair it here."
+    },
+    "text_group_restored": {
+      "message": " It was put back in {group}."
+    },
+    "text_group_not_restored": {
+      "message": " It could not be put back in {group}: press that group's \"Assign members\" button."
+    },
+    "text_light_title": {
+      "message": "Light {light_id}"
+    },
+    "text_light_number": {
+      "message": "light {light_id}"
+    },
+    "text_group_number": {
+      "message": "group {group_id}"
+    },
+    "text_bulb_unknown_type": {
+      "message": "unknown type {type}"
+    },
+    "text_bulb_no_answer": {
+      "message": "no answer"
+    },
+    "text_change_name": {
+      "message": "name \"{name}\""
+    },
+    "text_change_type": {
+      "message": "type {type}"
+    },
+    "text_change_members": {
+      "message": "members {members}"
+    },
+    "text_change_effects": {
+      "message": "effects {effects}"
+    },
+    "text_none": {
+      "message": "none"
     }
   },
   "issues": {
     "bridge_outdated": {
       "title": "The radio bridge {bridge} needs newer firmware",
       "description": "The ESPHome device {bridge} runs version {found} of the fastcon component's bridge, and this integration needs version {needed} or newer. Until then its lights may not work.\n\nUpdate the fastcon component in the device's ESPHome configuration (the `external_components` source) and flash the device again. This message goes away when the updated bridge sends its next command."
+    },
+    "bridge_missing": {
+      "title": "The radio bridge {bridge} is gone",
+      "description": "No ESPHome device in Home Assistant offers the radio bridge named {bridge}, so this mesh's lights are unavailable. The device may have been renamed or removed, or flashed without `bridge: true` and `custom_services: true`.\n\nIf the bridge has another name now, or another device took its place, pick it with **Reconfigure** on the FastCon mesh's menu. This message goes away when the bridge is found."
+    }
+  },
+  "services": {
+    "set_group": {
+      "name": "Set a bulb's group",
+      "description": "Writes a group number into a bulb, which then obeys that group's commands. The bulb keeps one number. This does not change the group's members in Home Assistant.",
+      "fields": {
+        "group_id": {
+          "name": "Group ID",
+          "description": "The group's number, 1 to 255. 0 takes the bulb out of its group."
+        }
+      }
+    },
+    "assign_members": {
+      "name": "Assign a group's members",
+      "description": "Writes a group's number into each of its member bulbs, like the group's \"Assign members\" button. Target several groups to do them all."
+    }
+  },
+  "system_health": {
+    "info": {
+      "meshes": "Meshes",
+      "bridges_available": "Bridges available",
+      "lights_and_groups": "Lights and groups"
     }
   }
 }

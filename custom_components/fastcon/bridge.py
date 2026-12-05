@@ -10,14 +10,17 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import voluptuous as vol
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     ATTR_DOMAIN,
     ATTR_SERVICE,
+    EVENT_HOMEASSISTANT_STARTED,
     EVENT_SERVICE_REGISTERED,
     EVENT_SERVICE_REMOVED,
 )
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceNotFound
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
 
 from .const import (
@@ -217,14 +220,24 @@ def _unique_names(effects: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return unique
 
 
-def _esphome_data(hass: HomeAssistant, name: str) -> Any | None:
-    """What the ESPHome integration holds for the device while its entry is loaded."""
+def _esphome_entry(hass: HomeAssistant, name: str) -> ConfigEntry | None:
+    """The ESPHome integration's config entry for the device."""
     for entry in hass.config_entries.async_entries(ESPHOME_DOMAIN):
         device = entry.data.get(_ESPHOME_DEVICE_NAME)
         # The device's name has hyphens where its actions have underscores
         if isinstance(device, str) and device.replace("-", "_") == name:
-            return getattr(entry, "runtime_data", None)
+            return entry
     return None
+
+
+def _esphome_data(hass: HomeAssistant, name: str) -> Any | None:
+    """What the ESPHome integration holds for the device while its entry is loaded."""
+    return getattr(_esphome_entry(hass, name), "runtime_data", None)
+
+
+def missing_issue_id(entry_id: str) -> str:
+    """The repair issue for a mesh whose bridge isn't among the ESPHome devices."""
+    return f"bridge_missing_{entry_id}"
 
 
 def _connected(hass: HomeAssistant, name: str) -> bool | None:
@@ -296,9 +309,45 @@ class FastconBridge:
             and self.connected is not False
         )
 
+    @property
+    def device_id(self) -> str | None:
+        """The ESPHome device in the device registry, for lights to hang under."""
+        if (entry := _esphome_entry(self._hass, self.name)) is None:
+            return None
+        devices = dr.async_entries_for_config_entry(
+            dr.async_get(self._hass), entry.entry_id
+        )
+        # Not one of the sub-devices an ESPHome device can declare
+        main = [device for device in devices if device.via_device_id is None]
+        return main[0].id if main else None
+
+    @callback
+    def _check_missing(self, _: Event | None = None) -> None:
+        """Keep a repair issue while no ESPHome device offers the bridge's action.
+
+        That is a device that was renamed, removed, or flashed without the bridge.
+        One that is merely offline keeps its action.
+        """
+        if self._entry_id is None or not self._hass.is_running:
+            return
+        issue_id = missing_issue_id(self._entry_id)
+        if self._hass.services.has_service(ESPHOME_DOMAIN, self._service):
+            ir.async_delete_issue(self._hass, DOMAIN, issue_id)
+            return
+        ir.async_create_issue(
+            self._hass,
+            DOMAIN,
+            issue_id,
+            is_fixable=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key="bridge_missing",
+            translation_placeholders={"bridge": self.name},
+        )
+
     @callback
     def _changed(self) -> None:
         self._follow_device()
+        self._check_missing()
         for listener in list(self._listeners):
             listener()
 
@@ -347,6 +396,15 @@ class FastconBridge:
             for event in (EVENT_SERVICE_REGISTERED, EVENT_SERVICE_REMOVED)
         ]
         self._follow_device()
+        if self._hass.is_running:
+            self._check_missing()
+        else:
+            # The ESPHome integration may not have set its devices up yet
+            self._unsubscribe.append(
+                self._hass.bus.async_listen_once(
+                    EVENT_HOMEASSISTANT_STARTED, self._check_missing
+                )
+            )
 
         @callback
         def sent(event: Event) -> None:

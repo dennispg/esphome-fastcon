@@ -122,6 +122,7 @@ class FakeEsphomeDevice:
         )
         entry.add_to_hass(hass)
         entry.runtime_data = self
+        self.entry = entry
 
     def async_subscribe_device_updated(self, callback_):
         self._subscribers.add(callback_)
