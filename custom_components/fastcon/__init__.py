@@ -10,8 +10,9 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import issue_registry as ir
 
-from .bridge import FastconBridge
+from .bridge import FastconBridge, outdated_issue_id
 from .const import (
     CONF_BRIDGE,
     CONF_GROUP_ID,
@@ -59,7 +60,10 @@ def _numbered_groups(entry: ConfigEntry) -> dict[int, int]:
 async def async_setup_entry(hass: HomeAssistant, entry: FastconConfigEntry) -> bool:
     """Set up one mesh."""
     bridge = FastconBridge(
-        hass, entry.data[CONF_BRIDGE], parse_mesh_key(entry.data[CONF_MESH_KEY])
+        hass,
+        entry.data[CONF_BRIDGE],
+        parse_mesh_key(entry.data[CONF_MESH_KEY]),
+        entry.entry_id,
     )
     bridge.async_start()
     entry.async_on_unload(bridge.async_stop)
@@ -120,6 +124,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: FastconConfigEntry) -> 
 
 async def async_remove_entry(hass: HomeAssistant, entry: FastconConfigEntry) -> None:
     hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
+    ir.async_delete_issue(hass, DOMAIN, outdated_issue_id(entry.entry_id))
 
 
 async def _async_reload(hass: HomeAssistant, entry: FastconConfigEntry) -> None:

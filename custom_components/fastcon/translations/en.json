@@ -319,5 +319,11 @@
     "describe_incomplete": {
       "message": "Part of the answer of {bridge} got lost, twice. Try again."
     }
+  },
+  "issues": {
+    "bridge_outdated": {
+      "title": "The radio bridge {bridge} needs newer firmware",
+      "description": "The ESPHome device {bridge} runs version {found} of the fastcon component's bridge, and this integration needs version {needed} or newer. Until then its lights may not work.\n\nUpdate the fastcon component in the device's ESPHome configuration (the `external_components` source) and flash the device again. This message goes away when the updated bridge sends its next command."
+    }
   }
 }

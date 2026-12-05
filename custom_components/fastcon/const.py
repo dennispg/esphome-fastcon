@@ -60,6 +60,11 @@ NON_LIGHT_DEVICE_TYPES = frozenset(
     + (43500, 45106, 10058, 44939, 21028, 45525, 44602, 21025, 43756, 43919)
 )
 
+# The oldest version of the bridge's actions and events this integration works with.
+# The firmware sends its own as "protocol" (BRIDGE_PROTOCOL in fastcon_controller.h).
+# Raise this only when the integration starts to need something newer.
+MIN_BRIDGE_PROTOCOL = 1
+
 # The ESPHome integration exposes a device's actions as esphome.<device>_<action>
 ESPHOME_DOMAIN = "esphome"
 SEND_RAW_SUFFIX = "_fastcon_send_raw"

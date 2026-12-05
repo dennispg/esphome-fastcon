@@ -8,6 +8,7 @@ import pytest
 import voluptuous as vol
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import issue_registry as ir
 
 from custom_components.fastcon import bridge as bridge_module
 
@@ -21,6 +22,14 @@ from .conftest import (
 )
 
 LAMP = "light.lamp"
+
+
+def outdated_issue(hass: HomeAssistant, entry):
+    return ir.async_get(hass).async_get_issue(
+        "fastcon", f"bridge_outdated_{entry.entry_id}"
+    )
+
+
 ROOM = "light.room"
 GROUP_KEY = 0x10000
 GROUP_ON_KEY = 0x30000
@@ -243,13 +252,15 @@ async def test_a_bridge_with_older_firmware_is_told_apart(hass: HomeAssistant) -
         send_raw,
         vol.Schema({vol.Required("key"): int, vol.Required("data"): str}),
     )
-    await setup_mesh(hass, light_subentry(1))
+    entry = await setup_mesh(hass, light_subentry(1))
 
     with pytest.raises(HomeAssistantError) as raised:
         await hass.services.async_call(
             "light", "turn_on", {"entity_id": LAMP}, blocking=True
         )
     assert raised.value.translation_key == "bridge_outdated"
+    # And it is filed as something to repair
+    assert outdated_issue(hass, entry) is not None
 
 
 async def test_lights_follow_the_device_connecting(hass: HomeAssistant, bridge) -> None:
@@ -265,3 +276,40 @@ async def test_lights_follow_the_device_connecting(hass: HomeAssistant, bridge) 
     device.set_connected(True)
     await hass.async_block_till_done()
     assert hass.states.get(LAMP).state == "off"
+
+
+async def test_a_bridge_below_the_needed_version_is_filed_for_repair(
+    hass: HomeAssistant, bridge, monkeypatch
+) -> None:
+    """The bridge says which version it has, and the integration which it needs."""
+    monkeypatch.setattr(bridge_module, "MIN_BRIDGE_PROTOCOL", 3)
+    entry = await setup_mesh(hass, light_subentry(1))
+    assert outdated_issue(hass, entry) is None
+
+    fire_sent(hass, 99, 1, protocol=2)
+    await hass.async_block_till_done()
+    issue = outdated_issue(hass, entry)
+    assert issue is not None
+    assert issue.translation_placeholders == {
+        "bridge": "fastcon_bridge",
+        "found": "2",
+        "needed": "3",
+    }
+
+    # Flashed with a newer version than is needed, which is fine
+    fire_sent(hass, 99, 2, protocol=4)
+    await hass.async_block_till_done()
+    assert outdated_issue(hass, entry) is None
+
+
+async def test_a_bridge_that_says_no_version_is_older_than_any(
+    hass: HomeAssistant, bridge
+) -> None:
+    entry = await setup_mesh(hass, light_subentry(1))
+    fire_sent(hass, 99, 1, protocol=None)
+    await hass.async_block_till_done()
+    assert outdated_issue(hass, entry).translation_placeholders["found"] == "0"
+
+    await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+    assert outdated_issue(hass, entry) is None

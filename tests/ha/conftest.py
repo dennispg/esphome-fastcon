@@ -19,6 +19,7 @@ from custom_components.fastcon.const import (
     CONF_MESH_KEY,
     DOMAIN,
     KIND_RGB_CCT,
+    MIN_BRIDGE_PROTOCOL,
     SUBENTRY_GROUP,
     SUBENTRY_LIGHT,
 )
@@ -90,7 +91,12 @@ def register_bridge(hass: HomeAssistant, name: str = BRIDGE) -> FakeBridge:
 
 
 def fire_sent(
-    hass: HomeAssistant, key: int, seq: int, result: str = "sent", name: str = BRIDGE
+    hass: HomeAssistant,
+    key: int,
+    seq: int,
+    result: str = "sent",
+    name: str = BRIDGE,
+    protocol: int | None = MIN_BRIDGE_PROTOCOL,
 ) -> None:
     """The device's report on one payload. It names itself with hyphens."""
     hass.bus.async_fire(
@@ -100,6 +106,7 @@ def fire_sent(
             "key": str(key),
             "seq": str(seq),
             "result": result,
+            **({} if protocol is None else {"protocol": str(protocol)}),
         },
     )
 

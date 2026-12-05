@@ -38,6 +38,8 @@ async def test_diagnostics_hold_the_mesh_without_its_key(
         "connected": None,
         "can_listen": False,
         "can_describe": False,
+        "protocol": 1,
+        "protocol_needed": 1,
         "waits_for_reports": True,
         "payloads_sent": 1,
         "waiting_for_report": 0,

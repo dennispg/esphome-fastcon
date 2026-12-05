@@ -334,6 +334,7 @@ The device then fires an `esphome.fastcon_sent` event in Home Assistant:
 - **key**: the key the payload was sent with
 - **seq**: the seq it was sent with
 - **result**: `sent` once the payload has gone out on the radio (with `repeat_count`, after the first time), or `dropped` if it never will. A payload is dropped when it is refused on arrival (a negative key, data that is not hex or not 1 to 24 bytes), when the queue is full, or when the Bluetooth controller has rejected it three times. Each case also logs a warning.
+- **protocol**: the version of the bridge's actions and events, currently `1`. It goes up when a change to them needs the other side to change too. The last `esphome.fastcon_config` event carries it as well.
 
 Every payload gets one event, with two exceptions. A payload that was replaced by a newer one with the same key gets none; the newer one does. And nothing is fired while no API client is connected. `sent` means the bridge transmitted it, not that a bulb received it.
 
@@ -444,7 +445,7 @@ Use it or the YAML lights above for a given bulb, not both.
 
 Lights and groups can be changed later from their menu on the FastCon entry.
 
-The integration and the bridge's firmware belong together. After updating the integration, flash the bridge again with the same version of this repository. A bridge that is behind is named as such in the error when a light is used.
+The bridge's firmware doesn't have to be updated with the integration. The bridge tells Home Assistant which version of its actions and events it has, and the integration knows the oldest one it works with. Only when the bridge is older than that does it need flashing again: Home Assistant then shows a repair under **Settings > System > Repairs** that names the bridge, and using a light gives an error that says the same.
 
 ### Importing from the brMesh app
 

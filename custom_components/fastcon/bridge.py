@@ -18,6 +18,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceNotFound
+from homeassistant.helpers import issue_registry as ir
 
 from .const import (
     CONF_EFFECTS,
@@ -35,6 +36,7 @@ from .const import (
     KIND_RGB_WHITE,
     KIND_WHITE,
     LISTEN_SUFFIX,
+    MIN_BRIDGE_PROTOCOL,
     SEND_RAW_SUFFIX,
     SENT_EVENT,
 )
@@ -80,6 +82,8 @@ class Described:
     complete: bool = True
     # Whether the source knows the groups' effects (the app's exports don't)
     has_effects: bool = True
+    # The version the device says its actions and events have. None if it didn't.
+    protocol: int | None = None
 
 
 def _kind(event: dict[str, Any]) -> str:
@@ -165,6 +169,7 @@ def parse_described(events: list[dict[str, Any]]) -> Described:
                     }
                 )
             elif kind == "done":
+                described.protocol = _protocol(event)
                 if "mesh_key" in event:
                     described.mesh_key = parse_mesh_key(str(event["mesh_key"])).hex()
                 for counted in ("light", "group"):
@@ -186,6 +191,19 @@ def parse_described(events: list[dict[str, Any]]) -> Described:
                 described.skipped.append(f"an effect of {title}: {err}")
         data[CONF_EFFECTS] = usable
     return described
+
+
+def _protocol(data: Any) -> int:
+    """The version a bridge's event says it has. Before it said so, that was 0."""
+    try:
+        return int(data["protocol"])
+    except (KeyError, TypeError, ValueError):
+        return 0
+
+
+def outdated_issue_id(entry_id: str) -> str:
+    """The repair issue for a mesh whose bridge runs firmware that is too old."""
+    return f"bridge_outdated_{entry_id}"
 
 
 def _unique_names(effects: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -232,9 +250,19 @@ def bridge_names(hass: HomeAssistant) -> list[str]:
 class FastconBridge:
     """Encodes commands for one mesh and sends them through one ESPHome device."""
 
-    def __init__(self, hass: HomeAssistant, name: str, mesh_key: bytes) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        name: str,
+        mesh_key: bytes,
+        entry_id: str | None = None,
+    ) -> None:
         self._hass = hass
         self.name = name
+        # The mesh's config entry, which a repair issue about the bridge is filed for
+        self._entry_id = entry_id
+        # The version the bridge's firmware last said it has. None until it has.
+        self.protocol: int | None = None
         self._service = f"{name}{SEND_RAW_SUFFIX}"
         # Starts at a random number, so a restart doesn't replay the numbers just used
         self._encoder = CommandEncoder(mesh_key, random.randrange(1, 255))
@@ -325,6 +353,7 @@ class FastconBridge:
             if not self.is_from_bridge(event):
                 return
             self._reports_sent = True
+            self._note_protocol(_protocol(event.data))
             try:
                 key = int(event.data["key"])
             except (KeyError, TypeError, ValueError):
@@ -382,6 +411,8 @@ class FastconBridge:
             "can_describe": self._hass.services.has_service(
                 ESPHOME_DOMAIN, f"{self.name}{DESCRIBE_SUFFIX}"
             ),
+            "protocol": self.protocol,
+            "protocol_needed": MIN_BRIDGE_PROTOCOL,
             "waits_for_reports": self._reports_sent,
             "payloads_sent": self._seq,
             "waiting_for_report": sum(len(items) for items in self._pending.values()),
@@ -479,6 +510,8 @@ class FastconBridge:
         # report with some missing is asked for once more.
         for _ in range(2):
             described = parse_described(await self._async_describe(service, timeout))
+            if described.protocol is not None:
+                self._note_protocol(described.protocol)
             if described.complete:
                 _LOGGER.debug(
                     "%s declares %d lights and %d groups",
@@ -517,6 +550,37 @@ class FastconBridge:
         finally:
             unsubscribe()
         return events
+
+    @callback
+    def _note_protocol(self, protocol: int) -> None:
+        """Keep a repair issue for as long as the bridge's firmware is too old."""
+        changed = protocol != self.protocol
+        self.protocol = protocol
+        if self._entry_id is None or not changed:
+            return
+        issue_id = outdated_issue_id(self._entry_id)
+        if protocol >= MIN_BRIDGE_PROTOCOL:
+            ir.async_delete_issue(self._hass, DOMAIN, issue_id)
+            return
+        _LOGGER.warning(
+            "%s runs bridge firmware version %s; this integration needs %s or newer",
+            self.name,
+            protocol,
+            MIN_BRIDGE_PROTOCOL,
+        )
+        ir.async_create_issue(
+            self._hass,
+            DOMAIN,
+            issue_id,
+            is_fixable=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key="bridge_outdated",
+            translation_placeholders={
+                "bridge": self.name,
+                "found": str(protocol),
+                "needed": str(MIN_BRIDGE_PROTOCOL),
+            },
+        )
 
     def _error(self, key: str) -> HomeAssistantError:
         return HomeAssistantError(
@@ -579,6 +643,7 @@ class FastconBridge:
         except vol.Invalid as err:
             # The action takes other arguments: the device runs another version
             _LOGGER.debug("%s refused the arguments of %s: %s", self.name, service, err)
+            self._note_protocol(0)
             raise self._error("bridge_outdated") from err
         except HomeAssistantError as err:
             # ServiceNotFound for a device that was removed, the ESPHome
