@@ -206,6 +206,14 @@ class FastconLight(LightEntity, RestoreEntity):
         # Brightness and color the bulb is believed to show (the 6 light data bytes
         # without the on/off bit), or None when that isn't known
         self._shown: bytes | None = None
+        # The bulbs' own effects that were set up for this light, by name
+        self._effects: dict[str, dict[str, Any]] = {
+            effect["name"]: effect for effect in subentry.data.get(CONF_EFFECTS, [])
+        }
+        if self._effects:
+            self._attr_supported_features |= LightEntityFeature.EFFECT
+            self._attr_effect_list = [EFFECT_OFF, *self._effects]
+            self._attr_effect = EFFECT_OFF
         # A fade or flash that is still sending
         self._task: asyncio.Task[None] | None = None
 
@@ -220,6 +228,7 @@ class FastconLight(LightEntity, RestoreEntity):
             "color_mode": self._attr_color_mode,
             "rgb_color": self._attr_rgb_color,
             "color_temp_kelvin": self._attr_color_temp_kelvin,
+            "effect": self._attr_effect,
         }
 
     @property
@@ -244,6 +253,9 @@ class FastconLight(LightEntity, RestoreEntity):
             # What was restored is taken as what the bulb shows, so a plain "turn on"
             # after a restart leaves the bulb's color alone
             self._shown = self._light_data(self._stored())
+        if self._effect_running():
+            # Ending the restored effect takes a full color command
+            self._shown = None
 
     @callback
     def _async_register(self) -> None:
@@ -269,6 +281,9 @@ class FastconLight(LightEntity, RestoreEntity):
             self._attr_rgb_color = (int(rgb[0]), int(rgb[1]), int(rgb[2]))
         if isinstance(kelvin := stored.get("color_temp_kelvin"), int):
             self._attr_color_temp_kelvin = kelvin
+        # Not sent again: the bulbs are still running it if they were
+        if stored.get("effect") in self._effects:
+            self._attr_effect = stored["effect"]
 
     @staticmethod
     def _light_data(values: dict[str, Any]) -> bytes | None:
@@ -302,8 +317,65 @@ class FastconLight(LightEntity, RestoreEntity):
     def _needs_full_command(self, kwargs: dict[str, Any]) -> bool:
         """Whether a turn-on with no color known has to set one anyway."""
         # Some bulbs only take the on/off bit of the short command, so a brightness
-        # needs the full one
-        return ATTR_BRIGHTNESS in kwargs
+        # needs the full one. The short command doesn't end an effect either.
+        return ATTR_BRIGHTNESS in kwargs or self._effect_running()
+
+    def _effect_running(self) -> bool:
+        return self._attr_effect in self._effects
+
+    async def _async_send_scene(self, effect: dict[str, Any]) -> None:
+        await self._bridge.async_send_light_scene(
+            self._light_id,
+            effect["mode"] == MODE_FLASH,
+            effect["speed"],
+            effect["steps"],
+        )
+
+    @callback
+    def _async_effect_started(self) -> None:
+        """An effect has gone out and the entity shows it."""
+
+    async def _async_start_effect(self, name: str) -> None:
+        self._stop_task()
+        await self._async_send_scene(self._effects[name])
+        self._attr_effect = name
+        self._attr_is_on = True
+        # The bulbs no longer show the steady color, so the next one goes out in full
+        self._shown = None
+        self._async_effect_started()
+        self.async_write_ha_state()
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        effect = kwargs.pop(ATTR_EFFECT, None)
+        if effect is not None and effect != EFFECT_OFF:
+            if effect not in self._effects:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="unknown_effect",
+                    translation_placeholders={"effect": effect},
+                )
+            if kwargs:
+                # The bulbs run an effect at their own brightness and colors
+                _LOGGER.warning(
+                    "%s: %s can't be combined with the effect %s and was left out",
+                    self.entity_id,
+                    ", ".join(sorted(kwargs)),
+                    effect,
+                )
+            await self._async_start_effect(effect)
+            return
+
+        if self._effect_running() and effect is None and not kwargs:
+            # Turned back on with the effect still selected: start it again
+            await self._async_start_effect(self._attr_effect)
+            return
+
+        # A steady color or brightness ends the effect on the bulbs. With no color
+        # known, that takes the bulb type's white: a short "on" would leave it running.
+        await self._async_turn_on_steady(**kwargs)
+        if self._effects:
+            self._attr_effect = EFFECT_OFF
+            self.async_write_ha_state()
 
     async def _async_send(self, light_data: bytes) -> None:
         await self._bridge.async_send_light(self._light_id, light_data)
@@ -388,7 +460,7 @@ class FastconLight(LightEntity, RestoreEntity):
     def _async_sent(self, light_data: bytes) -> None:
         """A command has gone out and the entity shows its result."""
 
-    async def async_turn_on(self, **kwargs: Any) -> None:
+    async def _async_turn_on_steady(self, **kwargs: Any) -> None:
         self._stop_task()
         # Worked out apart from the entity, which only changes once the command has
         # gone out. Another command may be on its way at the same time.
@@ -496,6 +568,9 @@ class FastconLight(LightEntity, RestoreEntity):
     @callback
     def async_mirror(self, group: FastconLight, light_data: bytes) -> None:
         """Show what a group command just did to this bulb. Nothing is sent."""
+        if self._effects and len(light_data) > 1:
+            # Its own effect ended with it
+            self._attr_effect = EFFECT_OFF
         if light_data == _OFF:
             self._attr_is_on = False
         elif len(light_data) == 1:
@@ -518,6 +593,8 @@ class FastconLight(LightEntity, RestoreEntity):
     @callback
     def async_mirror_effect(self) -> None:
         """Show that a group started an effect on this bulb. Nothing is sent."""
+        if self._effects:
+            self._attr_effect = EFFECT_OFF
         self._attr_is_on = True
         # The bulb no longer shows its steady color, so its next one goes out in full
         self._shown = None
@@ -531,33 +608,10 @@ class FastconGroup(FastconLight):
         super().__init__(entry, subentry)
         self._group_id: int = subentry.data[CONF_GROUP_ID]
         self._members: list[int] = list(subentry.data.get(CONF_MEMBERS, []))
-        self._effects: dict[str, dict[str, Any]] = {
-            effect["name"]: effect for effect in subentry.data.get(CONF_EFFECTS, [])
-        }
-        if self._effects:
-            self._attr_supported_features |= LightEntityFeature.EFFECT
-            self._attr_effect_list = [EFFECT_OFF, *self._effects]
-            self._attr_effect = EFFECT_OFF
-
-    async def async_added_to_hass(self) -> None:
-        await super().async_added_to_hass()
-        if self._effect_running():
-            # Ending the restored effect takes a full color command
-            self._shown = None
 
     @callback
     def _async_register(self) -> None:
         """A group isn't a bulb, so it has nothing to register."""
-
-    def _stored(self) -> dict[str, Any]:
-        return {**super()._stored(), "effect": self._attr_effect}
-
-    @callback
-    def _restore(self, stored: dict[str, Any]) -> None:
-        super()._restore(stored)
-        # Not sent again: the bulbs are still running it if they were
-        if stored.get("effect") in self._effects:
-            self._attr_effect = stored["effect"]
 
     def _member_lights(self) -> list[FastconLight]:
         lights = self._bridge.lights
@@ -574,9 +628,18 @@ class FastconGroup(FastconLight):
         for member in self._member_lights():
             member.async_mirror(self, light_data)
 
-    def _needs_full_command(self, kwargs: dict[str, Any]) -> bool:
-        # The short command doesn't end an effect either
-        return super()._needs_full_command(kwargs) or self._effect_running()
+    async def _async_send_scene(self, effect: dict[str, Any]) -> None:
+        await self._bridge.async_send_scene(
+            self._group_id,
+            effect["mode"] == MODE_FLASH,
+            effect["speed"],
+            effect["steps"],
+        )
+
+    @callback
+    def _async_effect_started(self) -> None:
+        for member in self._member_lights():
+            member.async_mirror_effect()
 
     async def async_set_group(self, group_id: int) -> None:
         raise ServiceValidationError(
@@ -593,55 +656,3 @@ class FastconGroup(FastconLight):
             )
         for light_id in members:
             await self._bridge.async_send_set_group(light_id, self._group_id)
-
-    def _effect_running(self) -> bool:
-        return self._attr_effect in self._effects
-
-    async def _async_start_effect(self, name: str) -> None:
-        self._stop_task()
-        effect = self._effects[name]
-        await self._bridge.async_send_scene(
-            self._group_id,
-            effect["mode"] == MODE_FLASH,
-            effect["speed"],
-            effect["steps"],
-        )
-        self._attr_effect = name
-        self._attr_is_on = True
-        # The bulbs no longer show the steady color, so the next one goes out in full
-        self._shown = None
-        for member in self._member_lights():
-            member.async_mirror_effect()
-        self.async_write_ha_state()
-
-    async def async_turn_on(self, **kwargs: Any) -> None:
-        effect = kwargs.pop(ATTR_EFFECT, None)
-        if effect is not None and effect != EFFECT_OFF:
-            if effect not in self._effects:
-                raise ServiceValidationError(
-                    translation_domain=DOMAIN,
-                    translation_key="unknown_effect",
-                    translation_placeholders={"effect": effect},
-                )
-            if kwargs:
-                # The bulbs run an effect at their own brightness and colors
-                _LOGGER.warning(
-                    "%s: %s can't be combined with the effect %s and was left out",
-                    self.entity_id,
-                    ", ".join(sorted(kwargs)),
-                    effect,
-                )
-            await self._async_start_effect(effect)
-            return
-
-        if self._effect_running() and effect is None and not kwargs:
-            # Turned back on with the effect still selected: start it again
-            await self._async_start_effect(self._attr_effect)
-            return
-
-        # A steady color or brightness ends the effect on the bulbs. With no color
-        # known, that takes the bulb type's white: a short "on" would leave it running.
-        await super().async_turn_on(**kwargs)
-        if self._effects:
-            self._attr_effect = EFFECT_OFF
-            self.async_write_ha_state()

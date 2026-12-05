@@ -201,11 +201,13 @@
           "data": {
             "name": "Name",
             "light_id": "Light ID",
-            "kind": "Bulb type"
+            "kind": "Bulb type",
+            "effects": "Effects"
           },
           "data_description": {
             "light_id": "The bulb's number in the mesh, 1 to 255. Bulbs are usually numbered 1, 2, 3 in the order they were added in the app.",
-            "kind": "Which LEDs the bulb has."
+            "kind": "Which LEDs the bulb has.",
+            "effects": "Optional, and untested on real bulbs. The bulb's own flash and fade effects, written as for a group: each has a name, a mode (flash or fade), a speed from 1 to 100, and 1 to 9 steps out of: off, red, green, blue, yellow, cyan, magenta, white, warm_white, cold_white."
           }
         },
         "reconfigure": {
@@ -213,16 +215,19 @@
           "data": {
             "name": "Name",
             "light_id": "Light ID",
-            "kind": "Bulb type"
+            "kind": "Bulb type",
+            "effects": "Effects"
           },
           "data_description": {
             "light_id": "The bulb's number in the mesh, 1 to 255.",
-            "kind": "Which LEDs the bulb has."
+            "kind": "Which LEDs the bulb has.",
+            "effects": "Optional, and untested on real bulbs. The bulb's own flash and fade effects, written as for a group: each has a name, a mode (flash or fade), a speed from 1 to 100, and 1 to 9 steps out of: off, red, green, blue, yellow, cyan, magenta, white, warm_white, cold_white."
           }
         }
       },
       "error": {
-        "light_id_taken": "Another light in this mesh already uses this ID."
+        "light_id_taken": "Another light in this mesh already uses this ID.",
+        "invalid_effects": "The effects can't be used: {effects_error}."
       },
       "abort": {
         "reconfigure_successful": "The light was updated."

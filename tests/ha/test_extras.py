@@ -213,3 +213,98 @@ async def test_system_information(hass: HomeAssistant, bridge) -> None:
         "bridges_available": 1,
         "lights_and_groups": 2,
     }
+
+
+FADE = {"name": "Fade", "mode": "fade", "speed": 100, "steps": [2, 3, 1, 5, 4, 6]}
+
+
+def effect_light(light_id: int = 1, title: str = "Lamp"):
+    subentry = light_subentry(light_id, title=title)
+    return type(subentry)(
+        **{**subentry, "data": {**subentry["data"], "effects": [FADE]}}
+    )
+
+
+async def test_an_effect_on_a_single_bulb(hass: HomeAssistant, bridge) -> None:
+    await setup_mesh(hass, effect_light())
+    assert hass.states.get(LAMP).attributes["effect_list"] == ["off", "Fade"]
+
+    await call(hass, "turn_on", rgb_color=(255, 0, 0))
+    await call(hass, "turn_on", effect="Fade")
+    assert bridge.sent()[1:] == [
+        # on first, in a slot of its own
+        (0x50000 + 1, "2201ff"),
+        # what the app was captured sending for bulb 1, six steps, at full speed
+        (1, "880101420301050406"),
+    ]
+    state = hass.states.get(LAMP)
+    assert state.state == "on"
+    assert state.attributes["effect"] == "Fade"
+
+    # Off, and on again restarts it
+    await call(hass, "turn_off")
+    await call(hass, "turn_on")
+    assert [inner for _, inner in bridge.sent()[3:]] == [
+        "2201",
+        "2201ff",
+        "880101420301050406",
+    ]
+
+    # A color ends it, in full
+    await call(hass, "turn_on", effect="off")
+    assert bridge.sent()[-1] == (1, "7201ff00ff")
+    assert hass.states.get(LAMP).attributes["effect"] == "off"
+
+
+async def test_a_flash_effect_on_a_single_bulb_sets_the_mode_bit(
+    hass: HomeAssistant, bridge
+) -> None:
+    subentry = light_subentry(1)
+    flash = {"name": "Flash", "mode": "flash", "speed": 50, "steps": [2, 4, 5]}
+    await setup_mesh(
+        hass,
+        type(subentry)(
+            **{**subentry, "data": {**subentry["data"], "effects": [flash]}}
+        ),
+    )
+    await call(hass, "turn_on", effect="Flash")
+    # The fork's capture of a three color flash starts 58 01 .. c2 04 05
+    inner = bridge.sent()[-1][1]
+    assert inner[:4] == "5801" and inner[6:] == "c20405"
+
+
+async def test_a_groups_color_ends_a_members_own_effect(
+    hass: HomeAssistant, bridge
+) -> None:
+    await setup_mesh(hass, effect_light(title="One"), group_subentry(4, members=[1]))
+    await call(hass, "turn_on", "light.one", effect="Fade")
+    await call(hass, "turn_on", "light.room", rgb_color=(0, 0, 255))
+    assert hass.states.get("light.one").attributes["effect"] == "off"
+
+
+async def test_effects_are_set_up_on_the_lights_form(
+    hass: HomeAssistant, bridge
+) -> None:
+    entry = await setup_mesh(hass)
+    result = await hass.config_entries.subentries.async_init(
+        (entry.entry_id, "light"), context={"source": "user"}
+    )
+    form = {"name": "Lamp", "light_id": 4, "kind": "rgb"}
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {**form, "effects": [{"name": "Bad", "steps": ["orange"]}]}
+    )
+    assert result["errors"] == {"effects": "invalid_effects"}
+
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        {
+            **form,
+            "effects": [{"name": "Blink", "mode": "flash", "steps": ["red", False]}],
+        },
+    )
+    await hass.async_block_till_done()
+    (subentry,) = entry.subentries.values()
+    assert subentry.data["effects"] == [
+        {"name": "Blink", "mode": "flash", "speed": 50, "steps": [2, 0]}
+    ]
+    assert hass.states.get(LAMP).attributes["effect_list"] == ["off", "Blink"]

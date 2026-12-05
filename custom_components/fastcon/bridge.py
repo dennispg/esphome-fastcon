@@ -54,6 +54,7 @@ _GROUP_KEY = 0x10000
 _SET_GROUP_KEY = 0x20000
 _GROUP_ON_KEY = 0x30000
 _PAIRING_KEY = 0x40000
+_LIGHT_ON_KEY = 0x50000
 _PAIRING_COPIES = 3
 _MAX_SEQ = 0x7FFFFFFF
 
@@ -507,6 +508,19 @@ class FastconBridge:
         await self._async_send(
             _GROUP_KEY + group_id,
             self._encoder.scene(group_id, flash, speed, steps),
+        )
+
+    async def async_send_light_scene(
+        self, light_id: int, flash: bool, speed: int, steps: list[int]
+    ) -> None:
+        """Start a built-in effect on one bulb, the way it is done for a group."""
+        reported = await self._async_send(
+            _LIGHT_ON_KEY + light_id, self._encoder.single(light_id, bytes((0xFF,)))
+        )
+        if not reported:
+            await asyncio.sleep(SCENE_DELAY)
+        await self._async_send(
+            light_id, self._encoder.light_scene(light_id, flash, speed, steps)
         )
 
     async def async_send_set_group(self, light_id: int, group_id: int) -> None:

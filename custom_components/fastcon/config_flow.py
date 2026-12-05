@@ -985,6 +985,7 @@ class LightSubentryFlow(ConfigSubentryFlow):
         )
 
         errors: dict[str, str] = {}
+        placeholders = {"effects_error": ""}
         if user_input is not None:
             light_id = int(user_input[CONF_LIGHT_ID])
             taken = any(
@@ -992,11 +993,19 @@ class LightSubentryFlow(ConfigSubentryFlow):
                 for other in entry.subentries.values()
                 if other is not subentry
             )
+            effects: list[dict[str, Any]] = []
+            try:
+                effects = normalize_effects(user_input.get(CONF_EFFECTS))
+            except ValueError as err:
+                errors[CONF_EFFECTS] = "invalid_effects"
+                placeholders["effects_error"] = str(err)
             if taken:
                 errors[CONF_LIGHT_ID] = "light_id_taken"
-            else:
+            if not errors:
                 title = user_input[CONF_NAME].strip()
                 data = {CONF_LIGHT_ID: light_id, CONF_KIND: user_input[CONF_KIND]}
+                if effects:
+                    data[CONF_EFFECTS] = effects
                 if subentry is not None:
                     old_id = subentry.data.get(CONF_LIGHT_ID)
                     if old_id != light_id:
@@ -1028,15 +1037,21 @@ class LightSubentryFlow(ConfigSubentryFlow):
                         translation_key=CONF_KIND,
                     )
                 ),
+                vol.Optional(CONF_EFFECTS): ObjectSelector(),
             }
         )
         suggested = user_input
         if suggested is None and subentry is not None:
-            suggested = {CONF_NAME: subentry.title, **subentry.data}
+            suggested = {
+                CONF_NAME: subentry.title,
+                **subentry.data,
+                CONF_EFFECTS: describe_effects(subentry.data.get(CONF_EFFECTS, [])),
+            }
         return self.async_show_form(
             step_id=step_id,
             data_schema=self.add_suggested_values_to_schema(schema, suggested),
             errors=errors,
+            description_placeholders=placeholders,
         )
 
 

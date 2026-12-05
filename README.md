@@ -512,6 +512,7 @@ History is kept per entity ID, so it should carry on under the old ID as well. T
 - Groups: one broadcast for the whole group, shown on the members' entities without sending to them again. Group `0` reaches every bulb. See [Group Control](#group-control) for how groups work on the bulbs.
 - A group with a number and members gets an **Assign members** button, which writes the group's number into each member bulb. Press it once after adding the group or adding members to it. A bulb that is taken out of a group, or whose group is removed, is told so by itself. A bulb keeps one group number, so a light can be a member of one numbered group (and of group `0`).
 - The bulbs' built-in effects, on groups, picked from the light's effect list. They are written like the YAML `fastcon_scene` effects: a name, a mode, a speed and steps.
+- The same effects on a single bulb, set up in the light's own form. **Untested on real bulbs**: the packet is the group's with one field changed, as [zentik-fr's esphome-brmesh](https://github.com/zentik-fr/esphome-brmesh) captured the app sending it. The YAML lights don't have this.
 - Lights show as unavailable while the bridge's ESPHome device is not connected to Home Assistant.
 - The bulbs never confirm anything, so the state shown is what was last sent. The bridge does report when a command has gone out on the radio, and the state changes then. If the bridge dropped the command, because its queue was full or its radio refused, the action fails with an error and the light keeps showing what it showed.
 - A light that has never been given a color has none to send. Dimming it, or ending an effect on it, then sets a white: warm and cold white in equal parts on bulbs that have both.
@@ -527,7 +528,7 @@ What differs from the YAML lights:
 
 - Picking a color or brightness while an effect runs ends the effect and shows that color. The YAML lights hold such changes back until the effect is stopped.
 - A group command can't remove an older command for one of its members that is still waiting on the ESP32, so in a quick burst that older command may go out after it.
-- Effects are the bulbs' own, on groups. ESPHome's effects (pulse, strobe, random and so on) have no counterpart, and single lights have no effects.
+- Effects are the bulbs' own. ESPHome's effects (pulse, strobe, random and so on) have no counterpart.
 - What ran on the ESP32 is gone: `restore_mode`, and `on_turn_on` or `on_state` triggers. Use Home Assistant automations.
 - `repeat_count`, `adv_duration`, `tx_power` and the queue size stay in the bridge's YAML. See [Tuning for speed and reliability](#tuning-for-speed-and-reliability).
 

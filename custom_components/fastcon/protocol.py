@@ -233,6 +233,20 @@ def group_scene(group_id: int, flash: bool, speed: int, steps: list[int]) -> byt
     flash jumps between the steps, otherwise they fade. speed is 1 to 100, higher is
     faster.
     """
+    return _scene(0x0C, group_id, flash, speed, steps)
+
+
+def light_scene(light_id: int, flash: bool, speed: int, steps: list[int]) -> bytes:
+    """Inner payload that starts one of the bulbs' own effects on a single bulb.
+
+    The same as for a group but for the low half of the first byte, as the app sends
+    it: zentik-fr's esphome-brmesh quotes captures such as 88 01 01 42 03 01 05 04 06
+    (bulb 1, six steps) in captures/analysis_effects.md.
+    """
+    return _scene(0x08, light_id, flash, speed, steps)
+
+
+def _scene(kind: int, target: int, flash: bool, speed: int, steps: list[int]) -> bytes:
     if not 1 <= len(steps) <= SCENE_MAX_STEPS:
         raise ValueError(f"An effect has 1 to {SCENE_MAX_STEPS} steps")
     speed = max(1, min(100, speed))
@@ -240,8 +254,8 @@ def group_scene(group_id: int, flash: bool, speed: int, steps: list[int]) -> byt
     # value directly, inverted here so higher is faster for both.
     ticks = 200 - 2 * (speed - 1) if flash else 101 - speed
     inner = bytearray(INNER_SIZE)
-    inner[0] = 0x0C | ((len(steps) + 2) << 4)
-    inner[1] = group_id & 0xFF
+    inner[0] = kind | ((len(steps) + 2) << 4)
+    inner[1] = target & 0xFF
     inner[2] = ticks
     inner[3 : 3 + len(steps)] = bytes(step & SCENE_MAX_STEP for step in steps)
     # The mode bit, and the "grayscale" bit the app always sets, on the first step
@@ -432,6 +446,17 @@ class CommandEncoder:
             self._next_sequence(),
             0,
             group_scene(group_id, flash, speed, steps),
+        )
+
+    def light_scene(
+        self, light_id: int, flash: bool, speed: int, steps: list[int]
+    ) -> bytes:
+        """Payload that starts a built-in effect on one bulb."""
+        return encode_command(
+            self._mesh_key,
+            self._next_sequence(),
+            light_id,
+            light_scene(light_id, flash, speed, steps),
         )
 
     def pairing_scan(self) -> bytes:
