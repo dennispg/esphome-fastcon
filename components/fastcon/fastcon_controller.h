@@ -218,6 +218,11 @@ namespace esphome
             // How many requests' answers may wait at once
             static constexpr uint8_t MAX_DESCRIBE_REQUESTS = 4;
             uint8_t describe_requests_{0};
+            // The version of what the bridge's actions take and its events hold, sent with
+            // the events as "protocol". Raise it when a change needs Home Assistant's side
+            // to change too; the integration says which version it needs at least.
+            static constexpr uint8_t BRIDGE_PROTOCOL = 1;
+
             // Queue an esphome.fastcon_sent event for a fastcon_send_raw payload: sent once it
             // has gone out, or dropped if it never will (refused on arrival, no room in the
             // queue, or given up on after repeated failures). Each carries this device's

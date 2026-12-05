@@ -1175,7 +1175,8 @@ static std::vector<std::string> take_sent_reports()
     {
         if (event.first != "esphome.fastcon_sent")
             continue;
-        assert(event.second.size() == 4 && event.second.at("device") == "test-bridge");
+        assert(event.second.size() == 5 && event.second.at("device") == "test-bridge");
+        assert(event.second.at("protocol") == "1");
         reports.push_back(event.second.at("key") + "/" + event.second.at("seq") + "/" + event.second.at("result"));
     }
     api::test_events.clear();

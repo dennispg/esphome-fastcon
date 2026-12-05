@@ -343,6 +343,7 @@ namespace esphome
                 {"type", "done"},
                 {"lights", std::to_string(this->lights_.size())},
                 {"groups", std::to_string(this->groups_.size())},
+                {"protocol", std::to_string(BRIDGE_PROTOCOL)},
             };
             // The key the lights above are controlled with, so Home Assistant can take them
             // over without it being typed in again. It goes to whoever can call this action,
@@ -621,6 +622,7 @@ namespace esphome
                                                    {"key", std::to_string(report.key)},
                                                    {"seq", std::to_string(report.seq)},
                                                    {"result", report.sent ? "sent" : "dropped"},
+                                                   {"protocol", std::to_string(BRIDGE_PROTOCOL)},
                                                });
             }
 #endif
