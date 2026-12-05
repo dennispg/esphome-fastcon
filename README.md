@@ -496,11 +496,19 @@ For a mesh that is already set up, **Configure > Import lights from the bridge**
 
 If two lights in the YAML share a light ID, the first is taken and the other is listed as left out.
 
-Between steps 3 and 4 each bulb has two entities in Home Assistant, the old ESPHome one and the new one. They work, but each only knows about its own commands. The old entities' history and any automations that use them don't move to the new ones.
+Between steps 3 and 4 each bulb has two entities in Home Assistant, the old ESPHome one and the new one. They work, but each only knows about its own commands.
+
+Automations, scenes and dashboards refer to a light by its entity ID, so the way to keep them working is to give each new light the old one's entity ID:
+
+1. After step 4, the old entities are gone from the ESPHome device. If some are left as unavailable, delete them.
+2. Open each new light, go to its settings and change its entity ID to the one the old light had, for example `light.fastcon_bridge_desk` instead of `light.desk`.
+
+History is kept per entity ID, so it should carry on under the old ID as well. That has not been tried here.
 
 ### What it does today
 
-- Single bulbs: on/off, brightness, color, color temperature and white, with the same rules as the YAML lights (a plain on or off keeps the bulb's own color, and dimming sends the color along).
+- Single bulbs: on/off, brightness, color, color temperature and white, with the same rules as the YAML lights (a plain on or off keeps the bulb's own color, and dimming sends the color along). White-only bulbs are covered by two bulb types: *Warm and cold white* and *Single white*.
+- Transitions and flash. A `transition:` is sent as a run of commands a quarter of a second apart (at most 50 of them), so it is coarser than a wired light's. It needs a known color to fade from; without one the light changes at once. `flash: short` shows for 2 seconds and `flash: long` for 10, then the light goes back to what it showed.
 - Groups: one broadcast for the whole group, shown on the members' entities without sending to them again. Group `0` reaches every bulb. See [Group Control](#group-control) for how groups work on the bulbs.
 - A group with a number and members gets an **Assign members** button, which writes the group's number into each member bulb. Press it once after adding the group or adding members to it. A bulb that is taken out of a group, or whose group is removed, is told so by itself. A bulb keeps one group number, so a light can be a member of one numbered group (and of group `0`).
 - The bulbs' built-in effects, on groups, picked from the light's effect list. They are written like the YAML `fastcon_scene` effects: a name, a mode, a speed and steps.
@@ -508,10 +516,24 @@ Between steps 3 and 4 each bulb has two entities in Home Assistant, the old ESPH
 - The bulbs never confirm anything, so the state shown is what was last sent. The bridge does report when a command has gone out on the radio, and the state changes then. If the bridge dropped the command, because its queue was full or its radio refused, the action fails with an error and the light keeps showing what it showed.
 - A light that has never been given a color has none to send. Dimming it, or ending an effect on it, then sets a white: warm and cold white in equal parts on bulbs that have both.
 
-Two things differ from the YAML lights:
+Two actions are there for automations, under **Developer tools > Actions** as well:
+
+- `fastcon.set_group` writes a group number into a single bulb. `group_id: 0` takes it out of its group. It writes to the bulb only; the group's members in Home Assistant stay as they are.
+- `fastcon.assign_members` does what a group's **Assign members** button does. Target several groups to do them all.
+
+The bridge's own ESPHome actions don't replace these. `fastcon_send_raw` takes a finished, encrypted payload, and the `fastcon.set_group` action of the YAML component only exists inside the ESP32's own automations.
+
+What differs from the YAML lights:
 
 - Picking a color or brightness while an effect runs ends the effect and shows that color. The YAML lights hold such changes back until the effect is stopped.
 - A group command can't remove an older command for one of its members that is still waiting on the ESP32, so in a quick burst that older command may go out after it.
+- Effects are the bulbs' own, on groups. ESPHome's effects (pulse, strobe, random and so on) have no counterpart, and single lights have no effects.
+- What ran on the ESP32 is gone: `restore_mode`, and `on_turn_on` or `on_state` triggers. Use Home Assistant automations.
+- `repeat_count`, `adv_duration`, `tx_power` and the queue size stay in the bridge's YAML. See [Tuning for speed and reliability](#tuning-for-speed-and-reliability).
+
+Each light and group is a device in Home Assistant, shown as connected through the bridge's ESPHome device.
+
+When something needs your attention, it shows under **Settings > System > Repairs**: a bridge that is no longer among the ESPHome devices (renamed, removed, or flashed without `bridge: true`), or one whose firmware is too old.
 
 ### Pairing new bulbs
 
@@ -550,6 +572,16 @@ Two things help with a report:
 
 - **Diagnostics.** On the FastCon entry, choose **Download diagnostics** from the menu. The file lists the mesh's lights and groups and the bridge's state. The mesh key is left out of it.
 - **Debug logging.** On the integration's page, choose **Enable debug logging**, repeat what went wrong, then disable it to download the log. It records what an export or a bridge's report held, which bulbs answered a pairing search and which light IDs they were given, and payloads the bridge dropped or didn't report. The mesh key is never logged.
+
+### When it doesn't work
+
+- **Every light is unavailable.** The bridge's ESPHome device is offline, or Home Assistant no longer finds it. Check the device under **Settings > Devices & services > ESPHome**, and look under **Repairs**. If the bridge was renamed or replaced, pick the new one with **Reconfigure** on the mesh's menu.
+- **No radio bridge is found at setup.** The device needs `bridge: true` under `fastcon:` and `custom_services: true` under `api:`, and has to be connected to Home Assistant.
+- **A light gives an error about an older fastcon component.** Update the component on the bridge and flash it again. See the repair that names the bridge.
+- **Commands fail with "dropped".** The bridge's queue was full, or its Bluetooth controller refused. Send less at once, or see [Tuning for speed and reliability](#tuning-for-speed-and-reliability).
+- **The state in Home Assistant is right but the bulb did nothing.** Bulbs never confirm. Check the light ID, the mesh key and the distance to the bridge, and see [Troubleshooting](#troubleshooting): what applies to the YAML lights' radio applies to the bridge.
+- **A group's bulbs don't follow it.** Press the group's **Assign members** button once, with the bulbs on.
+- **Pairing finds nothing.** The bulbs have to be reset and on, and the bridge needs `esp32_ble_tracker`. See [Pairing new bulbs](#pairing-new-bulbs).
 
 ### Developing
 
