@@ -432,9 +432,9 @@ Use it or the YAML lights above for a given bulb, not both.
 
    [![Open your Home Assistant instance and open this repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=dennispg&repository=esphome-fastcon&category=integration)
 
-   If the button doesn't work for you: in HACS, add `https://github.com/dennispg/esphome-fastcon` as a custom repository of type *Integration* and install "FastCon BLE Lights". Without HACS: copy `custom_components/fastcon` into the `custom_components` folder of your Home Assistant configuration and restart.
+   If the button doesn't work for you: in HACS, add `https://github.com/dennispg/esphome-fastcon` as a custom repository of type *Integration* and install "Broadlink FastCon BLE Lights". Without HACS: copy `custom_components/fastcon` into the `custom_components` folder of your Home Assistant configuration and restart.
 
-3. Add the integration with this button, or go to **Settings > Devices & services > Add integration** and pick **FastCon**.
+3. Add the integration with this button, or go to **Settings > Devices & services > Add integration** and pick **Broadlink FastCon**.
 
    [![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=fastcon)
 
