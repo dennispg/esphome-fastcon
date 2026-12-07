@@ -1,0 +1,65 @@
+# Compile-only test config (used by CI). Not meant to be flashed.
+# A controller on its way to Home Assistant's integration: the YAML lights are still
+# here, and bridge: true lets the integration read them with fastcon_describe.
+esphome:
+  name: fastcon-test-bridge-lights
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+logger:
+
+wifi:
+  ssid: "test-network"
+  password: "test-password"
+
+api:
+  custom_services: true
+
+esp32_ble_server:
+
+external_components:
+  - source:
+      type: local
+      path: ../components
+
+fastcon:
+  mesh_key: "12345678"
+  bridge: true
+
+light:
+  - platform: fastcon
+    id: light_1
+    name: "Light 1"
+    light_id: 1
+  - platform: fastcon
+    id: light_2
+    name: "Light 2"
+    light_id: 2
+    supports_color_temperature: false
+  # No name: reported under its id
+  - platform: fastcon
+    id: light_3
+    light_id: 3
+    supports_rgb: false
+
+  - platform: fastcon
+    name: "Room"
+    group_id: 1
+    members: [light_1, light_2]
+    effects:
+      - fastcon_scene:
+          name: "Red Flash"
+          mode: flash
+          speed: 60
+          steps: [red, "off"]
+      - fastcon_scene:
+          name: "Rainbow Fade"
+          steps: [red, yellow, green, cyan, blue, magenta]
+      # Not a bulb effect, so not reported
+      - pulse:
+  - platform: fastcon
+    name: "All Lights"
+    group_id: 0

@@ -14,6 +14,8 @@ public:
     using FastconController::queue_;
     using FastconController::adv_state_;
     using FastconController::AdvertiseState;
+    using FastconController::on_bridge_send_raw_;
+    using FastconController::on_bridge_describe_;
     bool auto_stop_completion{true};
     bool auto_raw_completion{true};
     bool start_completion_pending{false};
@@ -901,7 +903,7 @@ static void test_transition_writes_do_not_reset_start_budget()
     test_start_advertise_result = 1;
     unsigned attempts[4] = {0, 0, 0, 0};
     unsigned attempts1_at_light2_first = 0;
-    size_t seen = 0;
+    size_t seen = test_advertisements.size(); // earlier tests' advertisements are not control packets
     for (int tick = 0; tick < 800; ++tick)
     {
         // ESPHome's transitions write every light in the same order every loop.
@@ -1115,13 +1117,228 @@ static void test_short_group_on_remembers_confirmed_member_brightness()
     }
 }
 
+static void test_lost_completion_with_unconfirmed_stop_does_not_wedge_queue()
+{
+    TestController c;
+    c.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    int lost_sent = 0;
+    c.queueCommand(1, c.single_control(1, {0xff}), [&] { ++lost_sent; });
+    c.queueCommand(2, c.single_control(2, {0xff}));
+    c.auto_raw_completion = false;  // the raw-set completion is lost
+    c.auto_stop_completion = false; // and the stop is never confirmed either
+    const auto starts = test_start_advertise_calls;
+    for (int tick = 0; tick < 6000; ++tick)
+    {
+        c.loop();
+        test_now += 10;
+    }
+    assert(c.queue_.empty() && "giving up on the stop must also give up on the pending command");
+    // Light 1 uses up its three attempts, and light 2 does the same behind it
+    assert(test_start_advertise_calls - starts == 6 && "each unconfirmed command is capped like a rejected one");
+    assert(lost_sent == 0 && "an unconfirmed send must not update the baseline");
+}
+
+static void test_bridge_payloads_replace_in_place()
+{
+    TestController c;
+    c.set_max_queue_size(2);
+    assert(c.send_raw(7, {0x01}));
+    assert(c.send_raw(8, {0x02}));
+    // A newer payload under the same key takes the older one's place in the queue
+    assert(c.send_raw(7, {0x03}));
+    assert(c.queue_.size() == 2);
+    assert(c.queue_.front().data == std::vector<uint8_t>{0x03} && "a bridge key must keep its queue position");
+    assert(c.queue_.back().data == std::vector<uint8_t>{0x02});
+    assert(!c.send_raw(9, {0x04}) && "a full queue must be reported to the caller");
+    assert(!c.send_raw(7, {}) && "an empty payload is refused");
+    assert(c.send_raw(7, std::vector<uint8_t>(24, 0x05)) && "24 bytes fill an advertisement");
+    assert(!c.send_raw(7, std::vector<uint8_t>(25, 0x05)) && "25 bytes do not fit in an advertisement");
+    assert(!c.send_raw(0x80000000, {0x06}) && "a key that would wrap past the bridge's range is refused");
+    assert(c.queue_.size() == 2 && c.queue_.front().data.size() == 24 && "a refused payload leaves the queue alone");
+
+    // Bridge key 7 and YAML light 7 are different slots
+    TestController shared;
+    shared.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    const auto light_7 = shared.single_control(7, {0xff});
+    assert(shared.queueCommand(7, light_7));
+    assert(shared.send_raw(7, {0x07}));
+    assert(shared.queue_.size() == 2 && "a bridge payload must not replace a light's command");
+    assert(shared.queue_.front().data == light_7);
+    assert(shared.queue_.back().data == std::vector<uint8_t>{0x07});
+}
+
+// The esphome.fastcon_sent events fired since the last call, as "key/seq/result"
+static std::vector<std::string> take_sent_reports()
+{
+    std::vector<std::string> reports;
+    for (const auto &event : api::test_events)
+    {
+        if (event.first != "esphome.fastcon_sent")
+            continue;
+        assert(event.second.size() == 5 && event.second.at("device") == "test-bridge");
+        assert(event.second.at("protocol") == "1");
+        reports.push_back(event.second.at("key") + "/" + event.second.at("seq") + "/" + event.second.at("result"));
+    }
+    api::test_events.clear();
+    return reports;
+}
+
+static void run_loops(TestController &c, int loops)
+{
+    for (int i = 0; i < loops; i++)
+    {
+        c.loop();
+        test_now += 10;
+    }
+}
+
+static void test_bridge_reports_each_payload_once()
+{
+    using Reports = std::vector<std::string>;
+    api::test_events.clear();
+    {
+        // Sent: one report, with the caller's seq, however often it is repeated
+        TestController c;
+        c.set_repeat_count(3);
+        c.on_bridge_send_raw_(7, "0102", 41);
+        assert(c.queue_.front().data == (std::vector<uint8_t>{0x01, 0x02}));
+        run_loops(c, 100);
+        assert(c.queue_.empty());
+        assert(take_sent_reports() == Reports{"7/41/sent"});
+    }
+    {
+        // A payload replaced while it waits is not reported; the newer one is, under its own seq
+        TestController c;
+        c.on_bridge_send_raw_(7, "01", 1);
+        c.on_bridge_send_raw_(7, "02", 2);
+        run_loops(c, 100);
+        assert(take_sent_reports() == Reports{"7/2/sent"});
+    }
+    {
+        // Refused on arrival: each is reported as dropped at once
+        TestController c;
+        c.on_bridge_send_raw_(-1, "01", 3);
+        c.on_bridge_send_raw_(7, "012", 4);
+        c.on_bridge_send_raw_(7, "zz", 5);
+        c.on_bridge_send_raw_(7, std::string(50, '0'), 6);
+        c.on_bridge_send_raw_(7, "", 7);
+        assert(c.queue_.empty());
+        run_loops(c, 3);
+        assert((take_sent_reports() == Reports{"-1/3/dropped", "7/4/dropped", "7/5/dropped", "7/6/dropped", "7/7/dropped"}));
+    }
+    {
+        // No room in the queue
+        TestController c;
+        c.set_max_queue_size(1);
+        c.on_bridge_send_raw_(1, "01", 8);
+        c.on_bridge_send_raw_(2, "02", 9);
+        run_loops(c, 100);
+        assert((take_sent_reports() == Reports{"2/9/dropped", "1/8/sent"}));
+    }
+    {
+        // Given up on after repeated rejections: dropped, not silence
+        TestController c;
+        c.on_bridge_send_raw_(7, "01", 10);
+        test_start_advertise_result = 1;
+        run_loops(c, 200);
+        test_start_advertise_result = ESP_OK;
+        assert(c.queue_.empty());
+        assert(take_sent_reports() == Reports{"7/10/dropped"});
+    }
+    {
+        // The same when the retry finds the queue full of newer payloads
+        TestController c;
+        c.set_max_queue_size(1);
+        c.on_bridge_send_raw_(1, "01", 11);
+        c.auto_raw_completion = false;
+        c.loop(); // payload 1 is on the air, its completion still to come
+        assert(c.queue_.empty());
+        c.on_bridge_send_raw_(2, "02", 12);
+        esp_ble_gap_cb_param_t rejected{};
+        rejected.adv_data_raw_cmpl.status = 1;
+        c.gap_event_handler(ESP_GAP_BLE_ADV_DATA_RAW_SET_COMPLETE_EVT, &rejected);
+        c.auto_raw_completion = true;
+        run_loops(c, 100);
+        assert((take_sent_reports() == Reports{"1/11/dropped", "2/12/sent"}));
+    }
+    {
+        // clear_queue() drops what waits, and says so
+        TestController c;
+        c.on_bridge_send_raw_(7, "01", 13);
+        c.clear_queue();
+        run_loops(c, 3);
+        assert(take_sent_reports() == Reports{"7/13/dropped"});
+    }
+    {
+        // With no API client nothing is fired, and nothing is kept for whoever connects next
+        TestController c;
+        api::test_api_connected = false;
+        c.on_bridge_send_raw_(7, "01", 14);
+        run_loops(c, 100);
+        api::test_api_connected = true;
+        run_loops(c, 3);
+        assert(c.queue_.empty() && "the payload itself still goes out");
+        assert(api::test_events.empty());
+    }
+    {
+        // A YAML light's command that is dropped is not a bridge payload
+        TestController c;
+        c.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+        c.queueCommand(7, c.single_control(7, {0xff}));
+        test_start_advertise_result = 1;
+        run_loops(c, 200);
+        test_start_advertise_result = ESP_OK;
+        assert(c.queue_.empty() && api::test_events.empty());
+    }
+}
+
+static void test_bridge_describe_requests_queue_up()
+{
+    api::test_events.clear();
+    TestController c;
+    c.set_mesh_key({0x31, 0x32, 0x33, 0x34});
+    FastconLight bulb(4);
+    bulb.set_describe_name("Bulb");
+    c.register_light(&bulb);
+
+    c.on_bridge_describe_(1);
+    c.on_bridge_describe_(2);
+    run_loops(c, 10);
+    std::vector<std::string> seen;
+    for (const auto &event : api::test_events)
+    {
+        assert(event.first == "esphome.fastcon_config");
+        seen.push_back(event.second.at("request") + ":" + event.second.at("type"));
+    }
+    assert((seen == std::vector<std::string>{"1:light", "1:done", "2:light", "2:done"}) &&
+           "a second request must not take away the first one's answer");
+    assert(api::test_events[0].second.at("light_id") == "4" && api::test_events[0].second.at("name") == "Bulb");
+    assert(api::test_events[1].second.at("lights") == "1" && api::test_events[1].second.at("mesh_key") == "31323334");
+    api::test_events.clear();
+
+    // Only so many may wait at once; later ones can ask again
+    for (int request = 10; request < 20; request++)
+        c.on_bridge_describe_(request);
+    run_loops(c, 30);
+    assert(api::test_events.size() == 8 && api::test_events.back().second.at("request") == "13");
+    api::test_events.clear();
+    c.on_bridge_describe_(20);
+    run_loops(c, 5);
+    assert(api::test_events.size() == 2 && api::test_events.back().second.at("request") == "20");
+    api::test_events.clear();
+}
+
 int main(int argc, char **argv)
 {
     unsigned ran = 0;
+    if (argc == 1 || std::string(argv[1]) == "test_bridge_reports_each_payload_once") { test_bridge_reports_each_payload_once(); ++ran; std::cout << "PASS test_bridge_reports_each_payload_once\n"; }
+    if (argc == 1 || std::string(argv[1]) == "test_bridge_describe_requests_queue_up") { test_bridge_describe_requests_queue_up(); ++ran; std::cout << "PASS test_bridge_describe_requests_queue_up\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_short_group_on_remembers_confirmed_member_brightness") { test_short_group_on_remembers_confirmed_member_brightness(); ++ran; std::cout << "PASS test_short_group_on_remembers_confirmed_member_brightness\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_color_in_flight_is_scoped_to_targets") { test_color_in_flight_is_scoped_to_targets(); ++ran; std::cout << "PASS test_color_in_flight_is_scoped_to_targets\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_sync_start_failure_missing_raw_completion") { test_sync_start_failure_missing_raw_completion(); ++ran; std::cout << "PASS test_sync_start_failure_missing_raw_completion\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_config_rejections_share_start_budget") { test_config_rejections_share_start_budget(); ++ran; std::cout << "PASS test_config_rejections_share_start_budget\n"; }
+    if (argc == 1 || std::string(argv[1]) == "test_lost_completion_with_unconfirmed_stop_does_not_wedge_queue") { test_lost_completion_with_unconfirmed_stop_does_not_wedge_queue(); ++ran; std::cout << "PASS test_lost_completion_with_unconfirmed_stop_does_not_wedge_queue\n"; }
+    if (argc == 1 || std::string(argv[1]) == "test_bridge_payloads_replace_in_place") { test_bridge_payloads_replace_in_place(); ++ran; std::cout << "PASS test_bridge_payloads_replace_in_place\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_replaced_color_write") { test_replaced_color_write(); ++ran; std::cout << "PASS test_replaced_color_write\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_group_replacement_order") { test_group_replacement_order(); ++ran; std::cout << "PASS test_group_replacement_order\n"; }
     if (argc == 1 || std::string(argv[1]) == "test_numbered_group_replacement_order") { test_numbered_group_replacement_order(); ++ran; std::cout << "PASS test_numbered_group_replacement_order\n"; }

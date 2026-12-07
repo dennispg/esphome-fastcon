@@ -59,6 +59,29 @@ namespace esphome
             bool has_assignable_members() const { return is_group_ && group_id_ != 0 && !members_.empty(); }
             bool is_group() const { return is_group_; }
 
+            // ---- What the radio bridge reports about this light (fastcon_describe) ----
+            // Set from the config when the controller has bridge: true
+            struct DescribedScene
+            {
+                const char *name;
+                bool flash;
+                uint8_t speed;
+                std::vector<uint8_t> steps;
+            };
+            void set_describe_name(const char *name) { describe_name_ = name; }
+            void add_described_scene(const char *name, bool flash, uint8_t speed, const std::vector<uint8_t> &steps)
+            {
+                described_scenes_.push_back(DescribedScene{name, flash, speed, steps});
+            }
+            const char *get_describe_name() const { return describe_name_; }
+            const std::vector<DescribedScene> &get_described_scenes() const { return described_scenes_; }
+            uint8_t get_group_id() const { return group_id_; }
+            bool get_supports_rgb() const { return supports_rgb_; }
+            bool get_supports_white() const { return supports_white_; }
+            bool get_supports_color_temperature() const { return supports_color_temperature_; }
+            // The members declared in the config (not group 0's "every light" fallback)
+            const std::vector<FastconLight *> &get_declared_members() const { return members_; }
+
             // Built-in effects (group lights only), called by FastconSceneEffect. start_scene sends the
             // effect, and until stop_scene, steady-color writes are not sent (they would end it on the
             // bulbs). Turning off still goes out. ESPHome writes the state right after stopping an
@@ -99,6 +122,9 @@ namespace esphome
             // (false after the group was turned off while the effect stayed selected)
             const FastconScene *scene_{nullptr};
             bool scene_sent_{false};
+
+            const char *describe_name_{""};
+            std::vector<DescribedScene> described_scenes_;
 
             std::vector<uint8_t> mirrored_data_;
             // Brightness (without the on/off bit) and color bytes (blue, red, green, warm, cold) the

@@ -1,5 +1,12 @@
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <memory>
+#include <string>
+#include "esphome/core/defines.h"
+#ifdef USE_FASTCON_BRIDGE
+#include "esphome/core/application.h"
+#endif
 #include "esphome/core/component_iterator.h"
 #include "esphome/core/log.h"
 #include "esphome/components/light/color_mode.h"
@@ -15,16 +22,18 @@ namespace esphome
 
         bool FastconController::queueCommand(uint32_t light_id_, const std::vector<uint8_t> &data,
                                              std::function<void()> on_sent,
-                                             const std::vector<uint8_t> &member_light_ids, bool changes_color)
+                                             const std::vector<uint8_t> &member_light_ids, bool changes_color,
+                                             int32_t raw_seq)
         {
             std::lock_guard<std::mutex> lock(queue_mutex_);
 
             // Single-light transitions write on every loop. Preserve their queue positions
             // so the first configured light cannot continually jump ahead of the others.
             // Group broadcasts may overlap: replace those at the tail separately, keeping
-            // the surviving groups in chronological order.
+            // the surviving groups in chronological order. The radio bridge's keys sit above
+            // both group ranges and are replaced in place, like single lights.
             const bool group_key = (light_id_ >= GROUP_QUEUE_KEY && light_id_ < SET_GROUP_QUEUE_KEY) ||
-                                   (light_id_ >= GROUP_ON_QUEUE_KEY);
+                                   (light_id_ >= GROUP_ON_QUEUE_KEY && light_id_ < GROUP_ON_QUEUE_KEY + 0x10000);
             if (!group_key)
             {
                 for (auto &cmd : queue_)
@@ -36,7 +45,7 @@ namespace esphome
                         // cannot get a fresh budget from every write and starve the other lights.
                         const uint8_t carried_rejections = cmd.start_rejections;
                         cmd = Command{light_id_, data, repeat_count_, std::move(on_sent), ++next_generation_,
-                                      0, member_light_ids, changes_color};
+                                      0, member_light_ids, changes_color, raw_seq};
                         cmd.start_rejections = carried_rejections;
                         ESP_LOGV(TAG, "Replaced pending command for light %u", (unsigned) light_id_);
                         return true;
@@ -56,7 +65,7 @@ namespace esphome
             }
 
             queue_.push_back(Command{light_id_, data, repeat_count_, std::move(on_sent), ++next_generation_,
-                                     0, member_light_ids, changes_color});
+                                     0, member_light_ids, changes_color, raw_seq});
             ESP_LOGV(TAG, "Command queued, queue size: %u", (unsigned) queue_.size());
             return true;
         }
@@ -111,6 +120,7 @@ namespace esphome
                 }
                 else
                     ESP_LOGW(TAG, "Dropping command for light %u after repeated advertising start rejection", (unsigned) cmd.light_id);
+                this->report_dropped_(cmd);
                 return;
             }
             if (queue_.size() >= max_queue_size_)
@@ -118,9 +128,20 @@ namespace esphome
                 // Everything queued is newer; drop this failed front command rather than evicting a newer write.
                 ESP_LOGW(TAG, "Command queue full (size=%u), dropping failed command for light %u",
                          (unsigned) queue_.size(), (unsigned) cmd.light_id);
+                this->report_dropped_(cmd);
                 return;
             }
             queue_.push_front(cmd);
+        }
+
+        void FastconController::report_dropped_(const Command &cmd)
+        {
+#ifdef USE_FASTCON_BRIDGE
+            if (cmd.light_id >= RAW_QUEUE_KEY)
+                this->report_sent_(cmd.light_id - RAW_QUEUE_KEY, cmd.raw_seq, false);
+#else
+            (void) cmd;
+#endif
         }
 
         void FastconController::finish_active_command_()
@@ -156,8 +177,320 @@ namespace esphome
         void FastconController::clear_queue()
         {
             std::lock_guard<std::mutex> lock(queue_mutex_);
+            for (const auto &cmd : queue_)
+                this->report_dropped_(cmd);
             queue_.clear();
         }
+
+        bool FastconController::send_raw(uint32_t key, const std::vector<uint8_t> &payload, int32_t seq)
+        {
+            if (payload.empty() || payload.size() > MAX_PAYLOAD_SIZE)
+            {
+                ESP_LOGW(TAG, "Raw payload not sent: %u bytes, must be 1 to %u", (unsigned) payload.size(),
+                         (unsigned) MAX_PAYLOAD_SIZE);
+#ifdef USE_FASTCON_BRIDGE
+                this->report_sent_(key, seq, false);
+#endif
+                return false;
+            }
+            if (key >= RAW_QUEUE_KEY)
+            {
+                ESP_LOGW(TAG, "Raw payload not sent: key %u is out of range", (unsigned) key);
+#ifdef USE_FASTCON_BRIDGE
+                this->report_sent_(key, seq, false);
+#endif
+                return false;
+            }
+            ESP_LOGD(TAG, "Raw payload, key %u: %u bytes", (unsigned) key, (unsigned) payload.size());
+#ifdef USE_FASTCON_BRIDGE
+            // Tell Home Assistant when the payload has gone out. With repeat_count the
+            // callback runs for every repeat; only the first is reported.
+            auto reported = std::make_shared<bool>(false);
+            const bool queued = queueCommand(
+                RAW_QUEUE_KEY + key, payload,
+                [this, key, seq, reported]()
+                {
+                    if (*reported)
+                        return;
+                    *reported = true;
+                    this->report_sent_(key, seq, true);
+                },
+                {}, true, seq);
+            if (!queued)
+                this->report_sent_(key, seq, false);
+            return queued;
+#else
+            return queueCommand(RAW_QUEUE_KEY + key, payload, {}, {}, true, seq);
+#endif
+        }
+
+#ifdef USE_FASTCON_BRIDGE
+        static int hex_digit(char c)
+        {
+            if (c >= '0' && c <= '9')
+                return c - '0';
+            if (c >= 'a' && c <= 'f')
+                return c - 'a' + 10;
+            if (c >= 'A' && c <= 'F')
+                return c - 'A' + 10;
+            return -1;
+        }
+
+        void FastconController::on_bridge_send_raw_(int32_t key, std::string data, int32_t seq)
+        {
+            // Whatever is refused here is reported as dropped, so the caller isn't left waiting
+            if (key < 0)
+            {
+                ESP_LOGW(TAG, "fastcon_send_raw: key %d must not be negative", (int) key);
+                this->report_sent_(key, seq, false);
+                return;
+            }
+            if (data.size() % 2 != 0 || data.size() > MAX_PAYLOAD_SIZE * 2)
+            {
+                ESP_LOGW(TAG, "fastcon_send_raw: data must be 1 to %u bytes as hex, got %u characters",
+                         (unsigned) MAX_PAYLOAD_SIZE, (unsigned) data.size());
+                this->report_sent_(key, seq, false);
+                return;
+            }
+            std::vector<uint8_t> payload(data.size() / 2);
+            for (size_t i = 0; i < payload.size(); i++)
+            {
+                const int high = hex_digit(data[2 * i]);
+                const int low = hex_digit(data[2 * i + 1]);
+                if (high < 0 || low < 0)
+                {
+                    ESP_LOGW(TAG, "fastcon_send_raw: data is not hex");
+                    this->report_sent_(key, seq, false);
+                    return;
+                }
+                payload[i] = static_cast<uint8_t>((high << 4) | low);
+            }
+            this->send_raw(static_cast<uint32_t>(key), payload, seq);
+        }
+
+        void FastconController::report_sent_(int64_t key, int32_t seq, bool sent)
+        {
+            // Only the newest results matter to the caller
+            if (this->sent_queue_.size() >= MAX_SENT_REPORTS)
+                this->sent_queue_.pop_front();
+            this->sent_queue_.push_back(SentReport{key, seq, sent});
+        }
+
+        void FastconController::on_bridge_describe_(int32_t request)
+        {
+            // A second request must not wipe out the answer the first is still waiting for,
+            // so its answer is queued behind. Bounded, so repeated calls can't fill memory.
+            if (this->describe_requests_ >= MAX_DESCRIBE_REQUESTS)
+            {
+                ESP_LOGW(TAG, "fastcon_describe: %u requests are still being answered, ignoring request %d",
+                         (unsigned) this->describe_requests_, (int) request);
+                return;
+            }
+            this->describe_requests_++;
+            const std::string request_text = std::to_string(request);
+            auto flag = [](bool value)
+            { return std::string(value ? "1" : "0"); };
+            // What a light and a group have in common
+            auto describe = [&](const char *type, FastconLight *light)
+            {
+                return std::map<std::string, std::string>{
+                    {"request", request_text},
+                    {"type", type},
+                    {"name", light->get_describe_name()},
+                    {"rgb", flag(light->get_supports_rgb())},
+                    {"white", flag(light->get_supports_white())},
+                    {"color_temperature", flag(light->get_supports_color_temperature())},
+                };
+            };
+
+            for (auto *light : this->lights_)
+            {
+                auto event = describe("light", light);
+                event["light_id"] = std::to_string(light->get_light_id());
+                this->describe_queue_.push_back(std::move(event));
+            }
+            for (auto *group : this->groups_)
+            {
+                const std::string group_id = std::to_string(group->get_group_id());
+                std::string members;
+                for (auto *member : group->get_declared_members())
+                {
+                    if (!members.empty())
+                        members += ",";
+                    members += std::to_string(member->get_light_id());
+                }
+                auto event = describe("group", group);
+                event["group_id"] = group_id;
+                event["members"] = members;
+                this->describe_queue_.push_back(std::move(event));
+
+                for (const auto &scene : group->get_described_scenes())
+                {
+                    this->describe_queue_.push_back({
+                        {"request", request_text},
+                        {"type", "effect"},
+                        {"group_id", group_id},
+                        {"name", scene.name},
+                        {"mode", scene.flash ? "flash" : "fade"},
+                        {"speed", std::to_string(scene.speed)},
+                        // One step per byte, as hex
+                        {"steps", vector_to_hex_string(scene.steps)},
+                    });
+                }
+            }
+            std::map<std::string, std::string> done{
+                {"request", request_text},
+                {"type", "done"},
+                {"lights", std::to_string(this->lights_.size())},
+                {"groups", std::to_string(this->groups_.size())},
+                {"protocol", std::to_string(BRIDGE_PROTOCOL)},
+            };
+            // The key the lights above are controlled with, so Home Assistant can take them
+            // over without it being typed in again. It goes to whoever can call this action,
+            // which is whoever can already control these lights through this device.
+            if (this->has_mesh_key_)
+                done["mesh_key"] = vector_to_hex_string(
+                    std::vector<uint8_t>(this->mesh_key_.begin(), this->mesh_key_.end()));
+            this->describe_queue_.push_back(std::move(done));
+            ESP_LOGD(TAG, "Describing %u lights and %u groups", (unsigned) this->lights_.size(),
+                     (unsigned) this->groups_.size());
+        }
+#endif
+
+#ifdef USE_FASTCON_BRIDGE_RX
+        void FastconController::on_bridge_listen_(int32_t seconds)
+        {
+            if (seconds < 1)
+            {
+                ESP_LOGW(TAG, "fastcon_listen: seconds must be 1 to %u, got %d", (unsigned) MAX_LISTEN_SECONDS,
+                         (int) seconds);
+                return;
+            }
+            if (static_cast<uint32_t>(seconds) > MAX_LISTEN_SECONDS)
+                ESP_LOGW(TAG, "fastcon_listen: %d s is more than the longest window, listening for %u s",
+                         (int) seconds, (unsigned) MAX_LISTEN_SECONDS);
+            this->listen(static_cast<uint32_t>(seconds));
+        }
+
+        void FastconController::listen(uint32_t seconds)
+        {
+            seconds = std::clamp<uint32_t>(seconds, 1, MAX_LISTEN_SECONDS);
+            if (!this->listening_)
+            {
+                // A scan the last window still owes a stop is this window's to stop instead
+                this->listen_started_scan_ = this->listen_stop_owed_;
+                this->listen_stop_owed_ = false;
+                this->reported_.fill(Reported{});
+            }
+            this->listening_ = true;
+            this->listen_start_ = millis();
+            this->listen_duration_ = seconds * 1000;
+            ESP_LOGD(TAG, "Listening for %u s", (unsigned) seconds);
+        }
+
+        void FastconController::listen_loop_(uint32_t now)
+        {
+            if (!this->listening_ && !this->listen_stop_owed_)
+                return;
+
+            const auto scanner = this->parent_->get_scanner_state();
+            if (!this->listening_)
+            {
+                // The window closed while its scan was still starting. Stop it as soon as it
+                // runs, or it would go on for the tracker's whole scan duration and get in
+                // the way of sending.
+                if (scanner == esp32_ble_tracker::ScannerState::RUNNING)
+                    this->parent_->stop_scan();
+                if (scanner == esp32_ble_tracker::ScannerState::RUNNING ||
+                    scanner == esp32_ble_tracker::ScannerState::IDLE)
+                    this->listen_stop_owed_ = false;
+                return;
+            }
+            if (now - this->listen_start_ >= this->listen_duration_)
+            {
+                this->listening_ = false;
+                // Only a scan this window started is stopped: stop_scan() also turns off the
+                // tracker's continuous scanning
+                if (this->listen_started_scan_)
+                {
+                    if (scanner == esp32_ble_tracker::ScannerState::RUNNING)
+                        this->parent_->stop_scan();
+                    else if (scanner != esp32_ble_tracker::ScannerState::IDLE)
+                        this->listen_stop_owed_ = true;
+                }
+                ESP_LOGD(TAG, "Listen window closed");
+                return;
+            }
+
+            // Start a scan, and start another if one ends before the window does
+            if (this->listen_manages_scan_ && scanner == esp32_ble_tracker::ScannerState::IDLE)
+            {
+                this->parent_->start_scan();
+                this->listen_started_scan_ = true;
+            }
+        }
+
+        bool FastconController::parse_device(const esp32_ble_tracker::ESPBTDevice &device)
+        {
+            if (!this->listening_)
+                return false;
+
+            bool reported = false;
+            for (const auto &entry : device.get_manufacturer_datas())
+            {
+                const esp_bt_uuid_t uuid = entry.uuid.get_uuid();
+                if (uuid.len != ESP_UUID_LEN_16 || uuid.uuid.uuid16 != MANUFACTURER_DATA_ID || entry.data.empty())
+                    continue;
+                reported = true;
+
+                // FNV-1a over the sender and the payload, to skip repeats of what was just reported
+                const uint64_t address = device.address_uint64();
+                uint32_t hash = 2166136261UL;
+                for (int shift = 0; shift < 48; shift += 8)
+                    hash = (hash ^ static_cast<uint8_t>(address >> shift)) * 16777619UL;
+                for (const uint8_t byte : entry.data)
+                    hash = (hash ^ byte) * 16777619UL;
+                // 0 marks an unused slot
+                if (hash == 0)
+                    hash = 1;
+
+                const uint32_t now = millis();
+                const bool repeat = std::any_of(this->reported_.begin(), this->reported_.end(),
+                                                [&](const Reported &r)
+                                                { return r.hash == hash && now - r.at < REPORT_REPEAT_MS; });
+                if (repeat)
+                    continue;
+                this->reported_[this->reported_next_] = Reported{hash, now};
+                this->reported_next_ = (this->reported_next_ + 1) % this->reported_.size();
+
+                char mac[18];
+                snprintf(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X", (unsigned) ((address >> 40) & 0xFF),
+                         (unsigned) ((address >> 32) & 0xFF), (unsigned) ((address >> 24) & 0xFF),
+                         (unsigned) ((address >> 16) & 0xFF), (unsigned) ((address >> 8) & 0xFF),
+                         (unsigned) (address & 0xFF));
+                std::string hex;
+                hex.reserve(entry.data.size() * 2);
+                for (const uint8_t byte : entry.data)
+                {
+                    char pair[3];
+                    snprintf(pair, sizeof(pair), "%02x", byte);
+                    hex += pair;
+                }
+                ESP_LOGD(TAG, "Heard %s (%d dBm): %s", mac, device.get_rssi(), hex.c_str());
+                // With nobody connected the event would only log a warning
+                if (!this->is_connected())
+                    continue;
+                this->fire_homeassistant_event("esphome.fastcon_advertisement",
+                                               {
+                                                   {"device", std::string(App.get_name().c_str())},
+                                                   {"mac", mac},
+                                                   {"rssi", std::to_string(device.get_rssi())},
+                                                   {"data", hex},
+                                               });
+            }
+            return reported;
+        }
+#endif
 
         void FastconController::setup()
         {
@@ -175,6 +508,16 @@ namespace esphome
                 ESP_LOGCONFIG(TAG, "  TX power: Bluetooth stack default (level %d)",
                               (int) esp_ble_tx_power_get(ESP_BLE_PWR_TYPE_ADV));
             }
+#ifdef USE_FASTCON_BRIDGE
+            this->register_service(&FastconController::on_bridge_send_raw_, "fastcon_send_raw",
+                                   {"key", "data", "seq"});
+            this->register_service(&FastconController::on_bridge_describe_, "fastcon_describe", {"request"});
+            ESP_LOGCONFIG(TAG, "  Radio bridge: on (actions fastcon_send_raw, fastcon_describe)");
+#endif
+#ifdef USE_FASTCON_BRIDGE_RX
+            this->register_service(&FastconController::on_bridge_listen_, "fastcon_listen", {"seconds"});
+            ESP_LOGCONFIG(TAG, "  Radio bridge receive: on (action fastcon_listen, event esphome.fastcon_advertisement)");
+#endif
         }
 
         void FastconController::gap_event_handler(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param)
@@ -249,6 +592,44 @@ namespace esphome
         void FastconController::loop()
         {
             const uint32_t now = millis();
+
+#ifdef USE_FASTCON_BRIDGE
+            if (!this->is_connected())
+            {
+                // Nobody to tell: an event fired now would only log a warning, and whoever
+                // connects next did not ask for these
+                this->describe_queue_.clear();
+                this->describe_requests_ = 0;
+                this->sent_queue_.clear();
+            }
+            if (!this->describe_queue_.empty())
+            {
+                const auto &event = this->describe_queue_.front();
+                const auto type = event.find("type");
+                if (type != event.end() && type->second == "done" && this->describe_requests_ > 0)
+                    this->describe_requests_--;
+                this->fire_homeassistant_event("esphome.fastcon_config", event);
+                this->describe_queue_.pop_front();
+            }
+            // A few per loop, so a burst doesn't crowd the API connection
+            for (uint8_t i = 0; i < 4 && !this->sent_queue_.empty(); i++)
+            {
+                const auto report = this->sent_queue_.front();
+                this->sent_queue_.pop_front();
+                this->fire_homeassistant_event("esphome.fastcon_sent",
+                                               {
+                                                   {"device", std::string(App.get_name().c_str())},
+                                                   {"key", std::to_string(report.key)},
+                                                   {"seq", std::to_string(report.seq)},
+                                                   {"result", report.sent ? "sent" : "dropped"},
+                                                   {"protocol", std::to_string(BRIDGE_PROTOCOL)},
+                                               });
+            }
+#endif
+
+#ifdef USE_FASTCON_BRIDGE_RX
+            this->listen_loop_(now);
+#endif
 
             switch (adv_state_)
             {
@@ -402,6 +783,14 @@ namespace esphome
                 if (stop_attempts_ >= STOP_MAX_ATTEMPTS)
                 {
                     ESP_LOGW(TAG, "Advertising stop unconfirmed after %u attempts; assuming idle", (unsigned) stop_attempts_);
+                    // As in the stop handler: a command still waiting for a completion won't get
+                    // one now. Left pending, it would keep IDLE from ever sending again.
+                    if (this->active_command_pending_)
+                    {
+                        this->active_raw_done_ = true;
+                        this->active_start_done_ = true;
+                        this->finish_active_command_();
+                    }
                     adv_state_ = AdvertiseState::GAP;
                     state_start_time_ = now;
                     break;

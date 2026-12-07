@@ -1,0 +1,49 @@
+# Compile-only test config (used by CI). Not meant to be flashed.
+# A controller that is only a radio bridge: no mesh key and no lights. Home Assistant
+# builds the payloads and sends them with the fastcon_send_raw action. With the tracker
+# it can also listen: fastcon_listen opens a window and reports what it hears.
+esphome:
+  name: fastcon-test-bridge
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+logger:
+
+wifi:
+  ssid: "test-network"
+  password: "test-password"
+
+api:
+  custom_services: true
+
+esp32_ble_server:
+
+# Not continuous: scanning all the time gets in the way of sending
+esp32_ble_tracker:
+  scan_parameters:
+    continuous: false
+    active: false
+
+external_components:
+  - source:
+      type: local
+      path: ../components
+
+fastcon:
+  bridge: true
+
+button:
+  # Both can also be called from a lambda, without Home Assistant
+  - platform: template
+    name: "Send a raw payload"
+    on_press:
+      - lambda: |-
+          id(fastcon_controller).send_raw(1, {0x01, 0x02, 0x03, 0x04});
+  - platform: template
+    name: "Listen for 10 seconds"
+    on_press:
+      - lambda: |-
+          id(fastcon_controller).listen(10);

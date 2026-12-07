@@ -1,10 +1,15 @@
 import esphome.codegen as cg
 import esphome.config_validation as cv
+import esphome.final_validate as fv
 from esphome import automation
-from esphome.components import esp32_ble, light
-from esphome.const import CONF_ID, CONF_LIGHT_ID
+from esphome.components import esp32_ble, esp32_ble_tracker, light
+from esphome.const import CONF_CONTINUOUS, CONF_ID, CONF_LIGHT_ID
+from esphome.core import CORE
 
 DEPENDENCIES = ["esp32_ble"]
+# The controller's C++ uses the light headers even when no lights are declared
+# (a bridge-only controller)
+AUTO_LOAD = ["light"]
 
 CONF_MESH_KEY = "mesh_key"
 CONF_ADV_INTERVAL_MIN = "adv_interval_min"
@@ -16,6 +21,7 @@ CONF_REPEAT_COUNT = "repeat_count"
 CONF_GROUP_ID = "group_id"
 CONF_GROUP = "group"
 CONF_TX_POWER = "tx_power"
+CONF_BRIDGE = "bridge"
 
 esp_power_level_t = cg.global_ns.enum("esp_power_level_t")
 # Advertising TX power in dBm
@@ -65,38 +71,95 @@ AssignMembersAction = fastcon_ns.class_(
     "AssignMembersAction", automation.Action, cg.Parented.template(FastconController)
 )
 
+
 def validate_queue_size(config):
     if config[CONF_MAX_QUEUE_SIZE] < 2:
         raise cv.Invalid("max_queue_size must be at least 2 for the two-packet group scene operation")
     return config
 
 
-CONFIG_SCHEMA = cv.All(cv.Schema(
-    {
-        cv.Optional(CONF_ID, default="fastcon_controller"): cv.declare_id(
-            FastconController
-        ),
-        cv.GenerateID(esp32_ble.CONF_BLE_ID): cv.use_id(esp32_ble.ESP32BLE),
-        cv.Required(CONF_MESH_KEY): _sensitive(validate_hex_bytes),
-        # Advertising TX power in dBm. Left at the Bluetooth stack's default unless set.
-        cv.Optional(CONF_TX_POWER): cv.enum(TX_POWER_LEVELS, int=True),
-        cv.Optional(
-            CONF_ADV_INTERVAL_MIN, default=DEFAULT_ADV_INTERVAL_MIN
-        ): cv.uint16_t,
-        cv.Optional(
-            CONF_ADV_INTERVAL_MAX, default=DEFAULT_ADV_INTERVAL_MAX
-        ): cv.uint16_t,
-        cv.Optional(CONF_ADV_DURATION, default=DEFAULT_ADV_DURATION): cv.uint16_t,
-        cv.Optional(CONF_ADV_GAP, default=DEFAULT_ADV_GAP): cv.uint16_t,
-        cv.Optional(
-            CONF_MAX_QUEUE_SIZE, default=DEFAULT_MAX_QUEUE_SIZE
-        ): cv.positive_int,
-        # Broadcast each command this many times, interleaved across lights
-        cv.Optional(CONF_REPEAT_COUNT, default=DEFAULT_REPEAT_COUNT): cv.int_range(
-            min=1, max=5
-        ),
-    }
-).extend(cv.COMPONENT_SCHEMA), validate_queue_size)
+def _validate_key_or_bridge(config):
+    if CONF_MESH_KEY not in config and not config[CONF_BRIDGE]:
+        raise cv.Invalid(
+            "mesh_key is required. It can only be left out with bridge: true, "
+            "when Home Assistant builds the commands and no lights are declared here"
+        )
+    return config
+
+
+ACTIONS_NEEDING_KEY = ("fastcon.set_group", "fastcon.assign_members")
+
+
+def _find_actions(node, names):
+    """Yield (name, config) for each of the named actions anywhere in a validated config."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in names:
+                yield key, value
+            yield from _find_actions(value, names)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _find_actions(item, names)
+
+
+def _final_validate(config):
+    # A bridge-only controller has no mesh key, and these actions encrypt with it
+    if CONF_MESH_KEY not in config:
+        for name, action in _find_actions(fv.full_config.get(), ACTIONS_NEEDING_KEY):
+            if not isinstance(action, dict) or action.get(CONF_ID) == config[CONF_ID]:
+                raise cv.Invalid(
+                    f"{name} needs a mesh_key on its fastcon controller. A controller "
+                    "without one (bridge: true) only sends what Home Assistant gives it"
+                )
+    # The bridge's action is registered from C++, which the api component only
+    # compiles in when asked to
+    if config[CONF_BRIDGE]:
+        api_config = fv.full_config.get().get("api")
+        if api_config is None or not api_config.get("custom_services"):
+            raise cv.Invalid(
+                "bridge: true needs the native API with custom services. "
+                "Add 'custom_services: true' under 'api:'",
+                [CONF_BRIDGE],
+            )
+    return config
+
+
+FINAL_VALIDATE_SCHEMA = _final_validate
+
+CONFIG_SCHEMA = cv.All(
+    cv.Schema(
+        {
+            cv.Optional(CONF_ID, default="fastcon_controller"): cv.declare_id(
+                FastconController
+            ),
+            cv.GenerateID(esp32_ble.CONF_BLE_ID): cv.use_id(esp32_ble.ESP32BLE),
+            # Required unless this is only a radio bridge (see _validate_key_or_bridge)
+            cv.Optional(CONF_MESH_KEY): _sensitive(validate_hex_bytes),
+            # Adds the fastcon_send_raw API action, so Home Assistant can send
+            # ready-made payloads through this controller's queue
+            cv.Optional(CONF_BRIDGE, default=False): cv.boolean,
+            # Advertising TX power in dBm. Left at the Bluetooth stack's default unless set.
+            cv.Optional(CONF_TX_POWER): cv.enum(TX_POWER_LEVELS, int=True),
+            cv.Optional(
+                CONF_ADV_INTERVAL_MIN, default=DEFAULT_ADV_INTERVAL_MIN
+            ): cv.uint16_t,
+            cv.Optional(
+                CONF_ADV_INTERVAL_MAX, default=DEFAULT_ADV_INTERVAL_MAX
+            ): cv.uint16_t,
+            cv.Optional(CONF_ADV_DURATION, default=DEFAULT_ADV_DURATION): cv.uint16_t,
+            cv.Optional(CONF_ADV_GAP, default=DEFAULT_ADV_GAP): cv.uint16_t,
+            cv.Optional(
+                CONF_MAX_QUEUE_SIZE, default=DEFAULT_MAX_QUEUE_SIZE
+            ): cv.positive_int,
+            # Broadcast each command this many times, interleaved across lights
+            cv.Optional(CONF_REPEAT_COUNT, default=DEFAULT_REPEAT_COUNT): cv.int_range(
+                min=1, max=5
+            ),
+        }
+    ).extend(cv.COMPONENT_SCHEMA),
+    _validate_key_or_bridge,
+    validate_queue_size,
+)
 
 
 async def to_code(config):
@@ -115,6 +178,24 @@ async def to_code(config):
         mesh_key = int(str(config[CONF_MESH_KEY]), 16)
         key_bytes = [(mesh_key >> (i * 8)) & 0xFF for i in range(3, -1, -1)]
         cg.add(var.set_mesh_key(key_bytes))
+
+    if config[CONF_BRIDGE]:
+        cg.add_define("USE_FASTCON_BRIDGE")
+        # Events to Home Assistant, without asking for homeassistant_services: true
+        cg.add_define("USE_API_HOMEASSISTANT_SERVICES")
+
+        # With a tracker in the config the bridge can also listen: the fastcon_listen
+        # action opens a window, and what is heard goes to Home Assistant as events
+        tracker_config = CORE.config.get("esp32_ble_tracker")
+        if tracker_config is not None:
+            cg.add_define("USE_FASTCON_BRIDGE_RX")
+            await esp32_ble_tracker.register_ble_device(
+                var, {esp32_ble_tracker.CONF_ESP32_BLE_ID: tracker_config[CONF_ID]}
+            )
+            # A tracker that scans continuously is left to it. Otherwise the listen
+            # window starts and stops its own scan.
+            continuous = tracker_config["scan_parameters"][CONF_CONTINUOUS]
+            cg.add(var.set_listen_manages_scan(not continuous))
 
     if config[CONF_ADV_INTERVAL_MAX] < config[CONF_ADV_INTERVAL_MIN]:
         raise cv.Invalid(

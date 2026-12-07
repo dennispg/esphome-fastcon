@@ -6,7 +6,9 @@
 #include <functional>
 #include <initializer_list>
 #include <mutex>
+#include <string>
 #include <vector>
+#include "esphome/core/defines.h"
 #include "esphome/core/automation.h"
 #include "esphome/core/component.h"
 #include "esphome/core/helpers.h"
@@ -14,6 +16,14 @@
 #include <esp_bt.h>
 #include <esp_gap_ble_api.h>
 #include "esphome/components/light/light_state.h"
+#ifdef USE_FASTCON_BRIDGE
+#include <map>
+#include "esphome/components/api/custom_api_device.h"
+#endif
+#ifdef USE_FASTCON_BRIDGE_RX
+#include <array>
+#include "esphome/components/esp32_ble_tracker/esp32_ble_tracker.h"
+#endif
 
 namespace esphome
 {
@@ -22,6 +32,14 @@ namespace esphome
         class FastconLight;
 
         class FastconController : public Component
+#ifdef USE_FASTCON_BRIDGE
+            ,
+                                  public api::CustomAPIDevice
+#endif
+#ifdef USE_FASTCON_BRIDGE_RX
+            ,
+                                  public esp32_ble_tracker::ESPBTDeviceListener
+#endif
         {
         public:
             FastconController() = default;
@@ -29,13 +47,38 @@ namespace esphome
             void setup() override;
             void loop() override;
 
+            // ---- Radio bridge ----
+            // Queue a ready-made payload: the manufacturer data that follows the company id, already
+            // encrypted and whitened by the caller. Nothing here looks at or changes it, so the
+            // mesh key and the protocol can live outside the firmware. A newer payload with the
+            // same key replaces one still waiting, like commands for one light. Returns false,
+            // with a warning, if the payload doesn't fit in an advertisement or the queue is full.
+            // seq is the caller's own number for this payload; the esphome.fastcon_sent event
+            // that reports what became of it carries it back.
+            bool send_raw(uint32_t key, const std::vector<uint8_t> &payload, int32_t seq = 0);
+
+#ifdef USE_FASTCON_BRIDGE_RX
+            // Open a listen window (1 to 300 seconds). While it is open, each FastCon advertisement
+            // heard is reported to Home Assistant as an esphome.fastcon_advertisement event with
+            // this device's name, the sender's address, the signal strength and the payload as
+            // hex. Calling it again restarts the window.
+            void listen(uint32_t seconds);
+            bool is_listening() const { return listening_; }
+            // Whether the window starts and stops scans itself. Off when the tracker scans
+            // continuously anyway, so its scanning is left alone.
+            void set_listen_manages_scan(bool manages) { listen_manages_scan_ = manages; }
+            // Called by esp32_ble_tracker for every advertisement it hears
+            bool parse_device(const esp32_ble_tracker::ESPBTDevice &device) override;
+#endif
+
             // 1 byte (off, or on + brightness) or 6 bytes (on + brightness, then blue, red, green, warm, cold)
             std::vector<uint8_t> get_light_data(const light::LightColorValues &values);
             std::vector<uint8_t> single_control(uint32_t addr, const std::vector<uint8_t> &light_data);
 
             bool queueCommand(uint32_t light_id_, const std::vector<uint8_t> &data,
                               std::function<void()> on_sent = {},
-                              const std::vector<uint8_t> &member_light_ids = {}, bool changes_color = true);
+                              const std::vector<uint8_t> &member_light_ids = {}, bool changes_color = true,
+                              int32_t raw_seq = 0);
 
             // Only pending full-color commands whose targets overlap this bulb/group
             // invalidate its baseline. Group 0 always overlaps every light.
@@ -56,7 +99,11 @@ namespace esphome
             // How many times each command is broadcast (interleaved across lights)
             void set_repeat_count(uint8_t count) { repeat_count_ = count < 1 ? 1 : count; }
 
-            void set_mesh_key(std::array<uint8_t, 4> key) { mesh_key_ = key; }
+            void set_mesh_key(std::array<uint8_t, 4> key)
+            {
+                mesh_key_ = key;
+                has_mesh_key_ = true;
+            }
             void set_adv_interval_min(uint16_t val) { adv_interval_min_ = val; }
             void set_adv_interval_max(uint16_t val)
             {
@@ -118,11 +165,16 @@ namespace esphome
                 std::vector<uint8_t> member_light_ids{};
                 // Short group ON callbacks remember brightness, not a new color.
                 bool changes_color{true};
+                // A radio bridge payload's number from its caller, for the report if it is dropped
+                int32_t raw_seq{0};
             };
             static constexpr uint8_t MAX_START_REJECTIONS = 3;
 
             void retain_failed_command_(const Command &cmd); // queue_mutex_ held
             void finish_active_command_();
+            // Tell the radio bridge's caller that a queued command is being dropped, if it is
+            // one of its payloads (see report_sent_)
+            void report_dropped_(const Command &cmd);
             bool active_raw_done_{false};
             bool active_raw_ok_{false};
             bool active_start_done_{false};
@@ -148,6 +200,70 @@ namespace esphome
             static constexpr uint32_t GROUP_QUEUE_KEY = 0x10000;     // + group id (steady state or effect)
             static constexpr uint32_t SET_GROUP_QUEUE_KEY = 0x20000; // + light id
             static constexpr uint32_t GROUP_ON_QUEUE_KEY = 0x30000;  // + group id (the "on" sent before an effect)
+            static constexpr uint32_t RAW_QUEUE_KEY = 0x80000000;    // + the caller's key (radio bridge)
+            // What fits after the flags (3 bytes) and the manufacturer data header (4) in a 31-byte advertisement
+            static constexpr size_t MAX_PAYLOAD_SIZE = 24;
+
+#ifdef USE_FASTCON_BRIDGE
+            // The fastcon_send_raw action Home Assistant calls: data is the payload as hex,
+            // seq the caller's number for it
+            void on_bridge_send_raw_(int32_t key, std::string data, int32_t seq);
+            // The fastcon_describe action Home Assistant calls: reports the lights, groups and
+            // effects declared in the config as esphome.fastcon_config events, each carrying
+            // the caller's request number, and a last one of type "done". A request that
+            // arrives while another is still being answered is answered after it.
+            void on_bridge_describe_(int32_t request);
+            // The events still to go out, one per loop so they don't crowd the API connection
+            std::deque<std::map<std::string, std::string>> describe_queue_;
+            // How many requests' answers may wait at once
+            static constexpr uint8_t MAX_DESCRIBE_REQUESTS = 4;
+            uint8_t describe_requests_{0};
+            // The version of what the bridge's actions take and its events hold, sent with
+            // the events as "protocol". Raise it when a change needs Home Assistant's side
+            // to change too; the integration says which version it needs at least.
+            static constexpr uint8_t BRIDGE_PROTOCOL = 1;
+
+            // Queue an esphome.fastcon_sent event for a fastcon_send_raw payload: sent once it
+            // has gone out, or dropped if it never will (refused on arrival, no room in the
+            // queue, or given up on after repeated failures). Each carries this device's
+            // name and the caller's key and seq. A payload replaced by a newer one with the
+            // same key is not reported; the newer one is.
+            struct SentReport
+            {
+                int64_t key;
+                int32_t seq;
+                bool sent;
+            };
+            void report_sent_(int64_t key, int32_t seq, bool sent);
+            static constexpr size_t MAX_SENT_REPORTS = 32;
+            std::deque<SentReport> sent_queue_;
+#endif
+#ifdef USE_FASTCON_BRIDGE_RX
+            // The fastcon_listen action Home Assistant calls
+            void on_bridge_listen_(int32_t seconds);
+            // Starts, keeps alive and ends the listen window's scan
+            void listen_loop_(uint32_t now);
+
+            static constexpr uint32_t MAX_LISTEN_SECONDS = 300;
+            // An identical advertisement from the same sender is reported once per this long,
+            // since bulbs repeat each one many times
+            static constexpr uint32_t REPORT_REPEAT_MS = 1000;
+            struct Reported
+            {
+                uint32_t hash;
+                uint32_t at;
+            };
+            std::array<Reported, 16> reported_{};
+            uint8_t reported_next_{0};
+
+            bool listening_{false};
+            bool listen_manages_scan_{true};
+            bool listen_started_scan_{false};
+            // The window closed while its scan could not be stopped yet
+            bool listen_stop_owed_{false};
+            uint32_t listen_start_{0};
+            uint32_t listen_duration_{0};
+#endif
 
             // Drop anything still queued (including pending repeats) for these bulbs or queue keys
             void drop_queued_(const std::vector<uint8_t> &light_ids, std::initializer_list<uint32_t> keys);
@@ -172,6 +288,8 @@ namespace esphome
             std::vector<uint8_t> generate_command(uint8_t n, uint32_t light_id_, const std::vector<uint8_t> &data, bool forward = true);
 
             std::array<uint8_t, 4> mesh_key_{};
+            // A controller that is only a radio bridge has none
+            bool has_mesh_key_{false};
 
             uint16_t adv_interval_min_{0x20};
             uint16_t adv_interval_max_{0x40};
@@ -205,7 +323,7 @@ namespace esphome
         public:
             void set_group(light::LightState *group) { group_ = group; }
 
-            void play(const Ts &...x) override
+            void play(const Ts &...) override
             {
                 if (this->group_ == nullptr)
                     this->parent_->assign_all_members();
