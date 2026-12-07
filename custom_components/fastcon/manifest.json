@@ -1,6 +1,6 @@
 {
   "domain": "fastcon",
-  "name": "FastCon",
+  "name": "Broadlink FastCon",
   "after_dependencies": ["esphome"],
   "codeowners": ["@dennispg"],
   "config_flow": true,
