@@ -163,7 +163,7 @@ class _Texts:
     def _skipped_text(self, skipped: list[str]) -> str:
         if not skipped:
             return ""
-        return self._t("left_out", items="; ".join(skipped))
+        return "\n\n" + self._t("left_out", items="; ".join(skipped))
 
     def _changes(
         self,
@@ -631,9 +631,9 @@ class FastconOptionsFlow(_Texts, OptionsFlow):
         other_mesh = self._session.other_mesh_count if self._session else 0
         other_mesh_note = ""
         if other_mesh == 1:
-            other_mesh_note = self._t("other_mesh_one")
+            other_mesh_note = "\n\n" + self._t("other_mesh_one")
         elif other_mesh:
-            other_mesh_note = self._t("other_mesh_many", count=other_mesh)
+            other_mesh_note = "\n\n" + self._t("other_mesh_many", count=other_mesh)
         confirmed = [str(bulb.light_id) for bulb in self._found if bulb.confirmed]
         schema = vol.Schema(
             {
@@ -773,8 +773,8 @@ class FastconOptionsFlow(_Texts, OptionsFlow):
                         subentry.title,
                         err,
                     )
-                    return self._t("group_not_restored", group=subentry.title)
-                return self._t("group_restored", group=subentry.title)
+                    return " " + self._t("group_not_restored", group=subentry.title)
+                return " " + self._t("group_restored", group=subentry.title)
         return ""
 
     async def async_step_import(
@@ -935,7 +935,7 @@ class FastconOptionsFlow(_Texts, OptionsFlow):
 
         notes = self._skipped
         if self._unchanged:
-            notes += self._t("unchanged", count=self._unchanged)
+            notes += "\n\n" + self._t("unchanged", count=self._unchanged)
         return self.async_show_form(
             step_id=step_id,
             data_schema=vol.Schema(fields),

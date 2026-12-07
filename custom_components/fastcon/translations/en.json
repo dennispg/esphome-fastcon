@@ -334,22 +334,22 @@
       "message": "This group has nothing to write into bulbs: it is group 0, which every bulb obeys, or it has no members."
     },
     "text_left_out": {
-      "message": "\n\nLeft out: {items}."
+      "message": "Left out: {items}."
     },
     "text_unchanged": {
-      "message": "\n\n{count} more are in Home Assistant already, the same as here."
+      "message": "{count} more are in Home Assistant already, the same as here."
     },
     "text_other_mesh_one": {
-      "message": "\n\nOne other bulb answered that belongs to another mesh. It was left alone; reset a bulb to pair it here."
+      "message": "One other bulb answered that belongs to another mesh. It was left alone; reset a bulb to pair it here."
     },
     "text_other_mesh_many": {
-      "message": "\n\n{count} other bulbs answered that belong to another mesh. They were left alone; reset a bulb to pair it here."
+      "message": "{count} other bulbs answered that belong to another mesh. They were left alone; reset a bulb to pair it here."
     },
     "text_group_restored": {
-      "message": " It was put back in {group}."
+      "message": "It was put back in {group}."
     },
     "text_group_not_restored": {
-      "message": " It could not be put back in {group}: press that group's \"Assign members\" button."
+      "message": "It could not be put back in {group}: press that group's \"Assign members\" button."
     },
     "text_light_title": {
       "message": "Light {light_id}"

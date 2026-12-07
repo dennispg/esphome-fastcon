@@ -371,9 +371,15 @@ def test_odd_shapes_in_a_backup_are_read_around(text: str) -> None:
     assert export.described.groups == []
 
 
-def test_deeply_nested_text_is_refused_with_a_reason() -> None:
-    with pytest.raises(ExportError):
-        parse_export("[" * 100_000 + "]" * 100_000 + ";12345678")
+def test_deeply_nested_text_does_no_harm() -> None:
+    # Python 3.13's json gives up on this nesting, which has to come out as a
+    # reason. Python 3.14's reads it, and then it holds no lights.
+    try:
+        export = parse_export("[" * 100_000 + "]" * 100_000 + ";12345678")
+    except ExportError:
+        return
+    assert export.described.lights == []
+    assert export.described.groups == []
 
 
 def test_a_large_settings_file_without_a_key_is_given_up_on_quickly() -> None:
