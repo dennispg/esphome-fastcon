@@ -23,7 +23,7 @@ Both need an ESP32 running the ESPHome component, because that is the radio. The
 | Bulbs from the brMesh app | Typed in one by one | Imported from the app's export |
 | Pairing new bulbs | In the brMesh app | In the brMesh app, or from Home Assistant (untested) |
 | Works without Home Assistant | Yes | No |
-| Status | Released, in use | Experimental, not yet tested on real bulbs |
+| Status | Released, in use | Experimental: new, and tried on few bulbs so far |
 
 Pick one of the two for a given bulb, not both. You can start with YAML lights and [move them over](#moving-over-from-yaml-lights) later.
 
@@ -80,9 +80,9 @@ esp32:
 # needs it: see "Bulbs don't respond" under Troubleshooting.
 esp32_ble_server:
 
-# Source configuration (pinned to a release; use @main for the latest unreleased changes)
+# Source configuration (follows the latest version; end it with a tag such as @v1.2.0 to stay on one release)
 external_components:
-  - source: github://dennispg/esphome-fastcon@v1.1.1
+  - source: github://dennispg/esphome-fastcon@main
 
 # Controller configuration
 fastcon:
@@ -394,7 +394,7 @@ The action can be called by anything that can reach the device's API, so set an 
 
 ## Home Assistant Integration
 
-**Experimental, and not yet tested on real bulbs.** This repository also holds a Home Assistant integration, in `custom_components/fastcon`. With it, lights are added and changed in Home Assistant's UI, and the ESP32 only needs flashing once, as a [radio bridge](#radio-bridge). The integration keeps the mesh key and builds the commands; the ESP32 sends them.
+**Experimental.** It is new, and has been tried on few bulbs so far. This repository also holds a Home Assistant integration, in `custom_components/fastcon`. With it, lights are added and changed in Home Assistant's UI, and the ESP32 only needs flashing once, as a [radio bridge](#radio-bridge). The integration keeps the mesh key and builds the commands; the ESP32 sends them.
 
 Use it or the YAML lights above for a given bulb, not both.
 
